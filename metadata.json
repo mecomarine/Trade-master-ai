@@ -1,0 +1,6 @@
+{
+  "name": "TRADEMASTER AI",
+  "description": "Multi-engine quantitative trading intelligence platform combining real market data, Python indicator math, computer-vision chart analysis, walk-forward backtesting, and immutable signal auditing.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
