@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
@@ -6,6 +6,7 @@ import {
   Bell,
   BookOpen,
   Camera,
+  CheckCircle2,
   ChevronRight,
   Cpu,
   Database,
@@ -20,17 +21,19 @@ import {
   Settings,
   Shield,
   Star,
+  TrendingUp,
   X,
 } from 'lucide-react';
 import { formatDisplayPair, formatPrice, resolveInstrumentSpec, TIMEFRAMES } from './shared/instruments.ts';
-import type {
-  ConsensusAnalysis,
-  EngineId,
-  MarketDataResponse,
-  ProviderId,
-  QuantSnapshot,
-  StructuredSignal,
-  Timeframe,
+import {
+  engineDirectionToResearchLabel,
+  type ConsensusAnalysis,
+  type EngineId,
+  type MarketDataResponse,
+  type ProviderId,
+  type QuantSnapshot,
+  type StructuredSignal,
+  type Timeframe,
 } from './shared/types.ts';
 import { useAuth } from './lib/authContext.tsx';
 import { CandlestickChart } from './components/CandlestickChart.tsx';
@@ -45,6 +48,7 @@ import { SettingsAndDocsView } from './components/SettingsAndDocs.tsx';
 import { InstrumentPicker } from './components/InstrumentPicker.tsx';
 import { MultiTimeframeWorkspace } from './components/MultiTimeframeWorkspace.tsx';
 import { StrategyKnowledgeWorkspace } from './components/StrategyKnowledgeWorkspace.tsx';
+import { PaperTradingWorkspace } from './components/PaperTradingWorkspace.tsx';
 
 type NavView =
   | 'overview'
@@ -55,6 +59,7 @@ type NavView =
   | 'markets'
   | 'watchlist'
   | 'signals'
+  | 'paper'
   | 'performance'
   | 'backtest'
   | 'risk'
@@ -85,6 +90,7 @@ const NAV_GROUPS: Array<{
   {
     heading: 'Validation & Risk',
     items: [
+      { id: 'paper', label: 'Paper Trading', icon: TrendingUp },
       { id: 'signals', label: 'Signal History', icon: Database },
       { id: 'performance', label: 'Performance', icon: BarChart3 },
       { id: 'backtest', label: 'Backtesting', icon: FlaskConical },
@@ -114,6 +120,11 @@ export default function App() {
   const [consensus, setConsensus] = useState<ConsensusAnalysis | null>(null);
   const [analyzing, setAnalyzing] = useState(false);
   const [dataError, setDataError] = useState<string | null>(null);
+  const [runNotice, setRunNotice] = useState<{
+    type: 'success' | 'error';
+    title: string;
+    detail: string;
+  } | null>(null);
 
   const [quotes, setQuotes] = useState<QuoteItem[]>([]);
   const [quotesLoading, setQuotesLoading] = useState(false);
@@ -122,25 +133,58 @@ export default function App() {
   const [visionTarget, setVisionTarget] = useState<EngineId | 'all_six'>('all_six');
   const [backtestEngine, setBacktestEngine] = useState<EngineId>('signals_trading');
   const [riskSignal, setRiskSignal] = useState<StructuredSignal | null>(null);
+  const analysisSeqRef = useRef(0);
+
+  const clearCachedSignals = useCallback(() => {
+    setConsensus(null);
+    setQuant(null);
+    setMarket(null);
+    setRiskSignal(null);
+    setRunNotice(null);
+    setDataError(null);
+  }, []);
 
   const runLiveAnalysis = useCallback(
     async (
       sym: string,
       tf: Timeframe,
       prov: ProviderId,
-      persist = false
+      persist = true,
+      showToast = false
     ) => {
+      const reqSeq = ++analysisSeqRef.current;
       setAnalyzing(true);
       setDataError(null);
+      if (showToast) setRunNotice(null);
       try {
         const res = await authFetch('/api/analysis/run', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ symbol: sym, timeframe: tf, provider: prov, persist }),
         });
-        const data = await res.json();
-        if (!res.ok) {
-          setDataError(data.error || 'Market data unavailable. Live signal generation blocked.');
+        const rawText = await res.text();
+        if (reqSeq !== analysisSeqRef.current) return;
+        let data: {
+          error?: string;
+          market?: MarketDataResponse;
+          quant?: QuantSnapshot;
+          consensus?: ConsensusAnalysis;
+        } | null = null;
+        try {
+          data = rawText ? JSON.parse(rawText) : null;
+        } catch {
+          data = null;
+        }
+        if (!res.ok || !data?.market || !data?.quant || !data?.consensus) {
+          const msg =
+            data?.error ||
+            (res.ok
+              ? 'Backend returned incomplete market or quantitative analysis data.'
+              : `Request failed (HTTP ${res.status}). Market data unavailable — signal generation blocked.`);
+          setDataError(msg);
+          if (showToast) {
+            setRunNotice({ type: 'error', title: 'Run & Record Signal Blocked', detail: msg });
+          }
           setMarket(null);
           setQuant(null);
           setConsensus(null);
@@ -149,10 +193,38 @@ export default function App() {
         setMarket(data.market);
         setQuant(data.quant);
         setConsensus(data.consensus);
+        if (showToast) {
+          const savedCount = data.consensus.savedSignalIds?.length ?? 0;
+          const decision = data.consensus.signal.tradeDecision ?? data.consensus.verdict;
+          const paperMsg = data.consensus.paperExecution?.executed
+            ? ` · Opened simulated paper trade #${data.consensus.paperExecution.tradeId}`
+            : data.consensus.paperExecution
+            ? ` · Paper: ${data.consensus.paperExecution.reason}`
+            : '';
+          const statusSuffix = data.consensus.riskGuardrailBlocked
+            ? ` · Risk guardrail active: ${data.consensus.riskGuardrailReason ?? 'Entry limit reached'}`
+            : data.consensus.duplicateSkipped
+            ? ` · Duplicate bar skipped (${savedCount} existing ledger rows)${paperMsg}`
+            : savedCount > 0
+            ? ` · Recorded ${savedCount} signal rows to ledger${paperMsg}`
+            : paperMsg;
+          setRunNotice({
+            type: data.consensus.riskGuardrailBlocked ? 'error' : 'success',
+            title: `${formatDisplayPair(sym)} (${tf.toUpperCase()}) · ${decision}`,
+            detail: `${data.market.candles.length} real OHLC bars via ${data.market.meta.provider} (${data.market.meta.mappedSymbol})${statusSuffix}`,
+          });
+        }
       } catch (err) {
-        setDataError(`Network error fetching real market data: ${(err as Error).message}`);
+        if (reqSeq !== analysisSeqRef.current) return;
+        const msg = `Network error running live market analysis: ${(err as Error).message}`;
+        setDataError(msg);
+        if (showToast) {
+          setRunNotice({ type: 'error', title: 'Run & Record Signal Failed', detail: msg });
+        }
       } finally {
-        setAnalyzing(false);
+        if (reqSeq === analysisSeqRef.current) {
+          setAnalyzing(false);
+        }
       }
     },
     [authFetch]
@@ -173,24 +245,27 @@ export default function App() {
 
   // Initial load of real XAUUSD 15m data + live multi-asset overview
   useEffect(() => {
-    void runLiveAnalysis('XAUUSD', '15m', 'auto', false);
+    void runLiveAnalysis('XAUUSD', '15m', 'auto', true, false);
     void loadQuotes();
   }, []);
 
   const handleSymbolChange = (nextSym: string) => {
+    clearCachedSignals();
     setSymbol(nextSym);
     setProvider('auto');
-    void runLiveAnalysis(nextSym, timeframe, 'auto', false);
+    void runLiveAnalysis(nextSym, timeframe, 'auto', true, false);
   };
 
   const handleTimeframeChange = (nextTf: Timeframe) => {
+    clearCachedSignals();
     setTimeframe(nextTf);
-    void runLiveAnalysis(symbol, nextTf, provider, false);
+    void runLiveAnalysis(symbol, nextTf, provider, true, false);
   };
 
   const handleProviderChange = (nextProv: ProviderId) => {
+    clearCachedSignals();
     setProvider(nextProv);
-    void runLiveAnalysis(symbol, timeframe, nextProv, false);
+    void runLiveAnalysis(symbol, timeframe, nextProv, true, false);
   };
 
   const handleSendToRiskDesk = (sig: StructuredSignal) => {
@@ -333,12 +408,12 @@ export default function App() {
               <span className="hidden sm:inline">/</span>
               <span className="text-[#F1F5F9] font-medium whitespace-nowrap">{activeNavLabel}</span>
               {(nav === 'overview' || nav === 'engines') && (
-                <>
+                <span key="crumb-instrument" className="inline-flex items-center gap-2">
                   <span>/</span>
                   <span className="num text-[#D4A843] font-medium whitespace-nowrap">
                     {formatDisplayPair(symbol)} · {timeframe.toUpperCase()}
                   </span>
-                </>
+                </span>
               )}
             </div>
           </div>
@@ -346,7 +421,7 @@ export default function App() {
           <div className="flex items-center gap-2.5 shrink-0">
             <button
               type="button"
-              onClick={() => void runLiveAnalysis(symbol, timeframe, provider, true)}
+              onClick={() => void runLiveAnalysis(symbol, timeframe, provider, true, true)}
               disabled={analyzing}
               className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold bg-[#D4A843] hover:bg-[#E1B95A] disabled:opacity-50 text-[#0A0D12] rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
@@ -355,7 +430,7 @@ export default function App() {
               ) : (
                 <Play className="w-3.5 h-3.5" />
               )}
-              {analyzing ? 'Analyzing...' : 'Run & Record Signal'}
+              <span>{analyzing ? 'Analyzing...' : 'Run & Record Signal'}</span>
             </button>
           </div>
         </header>
@@ -410,44 +485,96 @@ export default function App() {
                 </div>
 
                 {market && (
-                  <div className="flex flex-wrap items-center gap-3 text-xs num">
+                  <div key="toolbar-market-quote" className="flex flex-wrap items-center gap-3 text-xs num">
                     <span className="text-base font-semibold text-[#F8FAFC]">
                       {formatPrice(market.currentPrice, symbol)}
                     </span>
                     <span className={market.changePct >= 0 ? 'text-[#10B981]' : 'text-[#EF4444]'}>
-                      {market.changePct >= 0 ? '+' : ''}
-                      {market.changePct.toFixed(2)}%
+                      {`${market.changePct >= 0 ? '+' : ''}${market.changePct.toFixed(2)}%`}
                     </span>
+                    {market.meta.bid !== null && market.meta.ask !== null && (
+                      <span className="text-[11px] text-[#94A3B8]">
+                        {`Bid ${formatPrice(market.meta.bid, symbol)} / Ask ${formatPrice(market.meta.ask, symbol)}${
+                          market.meta.spread !== null ? ` · Spr ${market.meta.spread}` : ''
+                        }`}
+                      </span>
+                    )}
                     <span className="text-[11px] font-sans text-[#7A889B]">
-                      {market.meta.provider} · {market.meta.mappedSymbol}
-                      {market.meta.isProxy ? ' · Proxy' : ''} · {market.meta.lastCandleTime.slice(11, 16)} UTC
+                      {`${market.meta.provider} · ${market.meta.mappedSymbol}${
+                        market.meta.isProxy ? ' (Futures Proxy — not Spot)' : ' · Spot/Direct'
+                      } · ${market.meta.freshnessStatus} (${market.meta.dataAgeSeconds}s)`}
                     </span>
                   </div>
                 )}
               </div>
             )}
 
+            {/* Run & Record Signal Feedback Banner */}
+            {runNotice && (
+              <div
+                key="run-notice-banner"
+                className={`px-4 py-3 rounded-lg border text-xs flex items-start justify-between gap-3 ${
+                  runNotice.type === 'success'
+                    ? 'bg-[#0F1C18] border-[#10B981]/40 text-[#A7F3D0]'
+                    : 'bg-[#1C1215] border-[#EF4444]/40 text-[#FCA5A5]'
+                }`}
+              >
+                <div className="flex items-start gap-2.5">
+                  {runNotice.type === 'success' ? (
+                    <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5 text-[#10B981]" />
+                  ) : (
+                    <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-[#EF4444]" />
+                  )}
+                  <div>
+                    <div className="font-semibold text-[#F8FAFC]">{runNotice.title}</div>
+                    <div className="mt-0.5 opacity-90">{runNotice.detail}</div>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setRunNotice(null)}
+                  className="text-[#94A3B8] hover:text-white cursor-pointer"
+                  aria-label="Dismiss notification"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
+
             {/* Explicit Data Unavailable Warning (blocks signal generation) */}
             {dataError && (nav === 'overview' || nav === 'engines') && (
-              <div className="p-4 bg-[#1C1215] border border-[#EF4444]/40 rounded-lg text-xs text-[#FCA5A5] flex items-start gap-3">
-                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-[#EF4444]" />
-                <div className="space-y-1">
-                  <div className="font-semibold text-[#FECACA]">
-                    Data Unavailable — Live Signal Generation Blocked
+              <div
+                key="data-error-banner"
+                className="p-4 bg-[#1C1215] border border-[#EF4444]/40 rounded-lg text-xs text-[#FCA5A5] flex flex-wrap items-start justify-between gap-3"
+              >
+                <div className="flex items-start gap-3">
+                  <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-[#EF4444]" />
+                  <div className="space-y-1">
+                    <div className="font-semibold text-[#FECACA]">
+                      Data Unavailable — Live Signal Generation Blocked
+                    </div>
+                    <p>{dataError}</p>
                   </div>
-                  <p>{dataError}</p>
                 </div>
+                <button
+                  type="button"
+                  onClick={() => void runLiveAnalysis(symbol, timeframe, provider, false)}
+                  disabled={analyzing}
+                  className="px-3 py-1.5 rounded bg-[#27161A] hover:bg-[#3A1E24] border border-[#EF4444]/40 text-[#FECACA] font-medium whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <span>{analyzing ? 'Retrying...' : 'Retry Feed'}</span>
+                </button>
               </div>
             )}
 
             {/* VIEW: OVERVIEW (MAIN DASHBOARD) */}
             {nav === 'overview' && (
-              <div className="space-y-6">
+              <div key="view-overview" className="space-y-6">
                 {/* Primary Split: Interactive Chart + TradeMaster Consensus Panel */}
-                <div className="grid grid-cols-1 xl:grid-cols-[1.75fr_1fr] gap-6 items-stretch">
+                <div key="overview-split" className="grid grid-cols-1 xl:grid-cols-[1.75fr_1fr] gap-6 items-stretch">
                   <div className="bg-[#11161F] border border-[#212A38] rounded-lg overflow-hidden flex flex-col">
                     {market ? (
-                      <>
+                      <div key="chart-loaded" className="flex flex-col flex-1">
                         <CandlestickChart
                           symbol={symbol}
                           candles={market.candles}
@@ -457,17 +584,22 @@ export default function App() {
                         />
                         <div className="px-4 py-2.5 border-t border-[#1E2736] text-[11px] text-[#7A889B] flex flex-wrap items-center justify-between gap-2">
                           <span>
-                            {market.meta.exchangeName} · TZ: {market.meta.timezone} · Delay ~
-                            {Math.round(market.meta.dataDelaySeconds / 60)} min · {market.meta.candleCount} OHLC bars
+                            {`${market.meta.exchangeName} · TZ: ${market.meta.timezone} · Delay ~${Math.round(
+                              market.meta.dataDelaySeconds / 60
+                            )} min · ${market.meta.candleCount} OHLC bars`}
                           </span>
                           <span className="num text-[#94A3B8]">
-                            Quant: {quant?.engineRuntime ?? 'python-3.11'}
+                            {`Quant: ${quant?.engineRuntime ?? 'typescript-native'}`}
                           </span>
                         </div>
-                      </>
+                      </div>
                     ) : (
-                      <div className="h-[470px] flex items-center justify-center text-xs text-[#7A889B]">
-                        {analyzing ? 'Loading verified live OHLC candles & running Python 3.11 math...' : 'Select an instrument or provider to load live candles.'}
+                      <div key="chart-empty" className="h-[470px] flex items-center justify-center text-xs text-[#7A889B]">
+                        <span>
+                          {analyzing
+                            ? 'Loading verified live OHLC candles & running TypeScript quantitative math...'
+                            : 'Select an instrument or provider to load live candles.'}
+                        </span>
                       </div>
                     )}
                   </div>
@@ -475,7 +607,7 @@ export default function App() {
                   {/* TradeMaster Consensus (Engine 7) Focal Summary */}
                   <div className="bg-[#11161F] border border-[#212A38] rounded-lg flex flex-col justify-between overflow-hidden">
                     {consensus ? (
-                      <>
+                      <div key="consensus-loaded" className="flex flex-col justify-between flex-1">
                         <div className="p-5 space-y-4">
                           <div className="flex items-start justify-between gap-2">
                             <div>
@@ -491,17 +623,20 @@ export default function App() {
                               </div>
                               {consensus.signal.tradeDecision && (
                                 <div className="text-[11px] num text-[#8B98AB] mt-0.5">
-                                  Verdict: {consensus.verdict}
+                                  {`Verdict: ${consensus.verdict} · State: ${
+                                    consensus.signal.signalState ?? 'WAITING FOR CONFIRMATION'
+                                  }`}
                                 </div>
                               )}
                             </div>
                             <div className="text-right num">
                               <div className="text-[11px] text-[#7A889B] font-sans">Net Score</div>
                               <div className="text-base font-semibold text-[#F1F5F9]">
-                                {consensus.signal.signalStrengthScore > 0
-                                  ? `+${consensus.signal.signalStrengthScore}`
-                                  : consensus.signal.signalStrengthScore}
-                                /100
+                                {`${
+                                  consensus.signal.signalStrengthScore > 0
+                                    ? `+${consensus.signal.signalStrengthScore}`
+                                    : consensus.signal.signalStrengthScore
+                                }/100`}
                               </div>
                             </div>
                           </div>
@@ -585,7 +720,17 @@ export default function App() {
 
                           {consensus.savedSignalIds && consensus.savedSignalIds.length > 0 && (
                             <p className="text-[11px] text-[#10B981]">
-                              Recorded {consensus.savedSignalIds.length} immutable signal rows to PostgreSQL audit ledger.
+                              {`Recorded ${consensus.savedSignalIds.length} immutable signal rows to PostgreSQL audit ledger.`}
+                            </p>
+                          )}
+
+                          {consensus.paperExecution && (
+                            <p
+                              className={`text-[11px] ${
+                                consensus.paperExecution.executed ? 'text-[#D4A843]' : 'text-[#8B98AB]'
+                              }`}
+                            >
+                              {`Paper Engine: ${consensus.paperExecution.reason}`}
                             </p>
                           )}
                         </div>
@@ -599,7 +744,7 @@ export default function App() {
                             }}
                             className="text-[#D4A843] hover:underline font-medium inline-flex items-center gap-1 cursor-pointer"
                           >
-                            Correlation Matrix & Audit
+                            <span>Correlation Matrix &amp; Audit</span>
                             <ChevronRight className="w-3.5 h-3.5" />
                           </button>
                           {consensus.signal.direction !== 'WAIT' && (
@@ -612,18 +757,22 @@ export default function App() {
                             </button>
                           )}
                         </div>
-                      </>
+                      </div>
                     ) : (
-                      <div className="p-8 text-xs text-[#7A889B] flex items-center justify-center h-full">
-                        {analyzing ? 'Evaluating 6 independent engines...' : 'Consensus withheld until live market data is available.'}
+                      <div key="consensus-empty" className="p-8 text-xs text-[#7A889B] flex items-center justify-center h-full">
+                        <span>
+                          {analyzing
+                            ? 'Evaluating 6 independent engines...'
+                            : 'Consensus withheld until live market data is available.'}
+                        </span>
                       </div>
                     )}
                   </div>
                 </div>
 
-                {/* Full-width Quantitative Snapshot Strip (Python 3.11 indicators) */}
+                {/* Full-width Quantitative Snapshot Strip (in-process TypeScript indicators) */}
                 {quant && (
-                  <div className="bg-[#11161F] border border-[#212A38] rounded-lg overflow-hidden text-xs">
+                  <div key="overview-quant" className="bg-[#11161F] border border-[#212A38] rounded-lg overflow-hidden text-xs">
                     <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 divide-x divide-y lg:divide-y-0 divide-[#1C2432]">
                       <div className="px-3.5 py-3">
                         <div className="text-[11px] text-[#7A889B]">RSI (14)</div>
@@ -702,11 +851,14 @@ export default function App() {
 
                 {/* Six Independent Engine Cards */}
                 {consensus && (
-                  <section className="space-y-3">
+                  <section key="overview-engines" className="space-y-3">
+                    <div className="px-4 py-3 rounded-lg border border-[#D4A843]/40 bg-[#17140E] text-xs text-[#FDE68A]">
+                      Individual engine opinions are research only. Follow only the central TradeMaster Consensus verdict.
+                    </div>
                     <div className="flex items-center justify-between">
                       <div>
                         <h2 className="text-sm font-semibold text-[#F8FAFC]">
-                          Six Independent Analytical Engines
+                          Six Independent Analytical Engines (Research Only)
                         </h2>
                         <p className="text-xs text-[#7A889B]">
                           Click any engine to inspect its full quantitative breakdown, factor scores, and dedicated workspace
@@ -725,68 +877,71 @@ export default function App() {
                     </div>
 
                     <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
-                      {consensus.engines.map((eng, idx) => (
-                        <button
-                          key={eng.engineId}
-                          type="button"
-                          onClick={() => {
-                            setActiveEngineTab(eng.engineId as EngineId);
-                            setNav('engines');
-                          }}
-                          className="text-left bg-[#11161F] hover:bg-[#151C28] border border-[#212A38] hover:border-[#324056] rounded-lg p-4 transition-colors flex flex-col justify-between gap-3 cursor-pointer"
-                        >
-                          <div className="space-y-1.5">
-                            <div className="flex items-center justify-between gap-2 text-[11px] text-[#7A889B]">
-                              <span>0{idx + 1}. Engine</span>
-                              <span className="num">
-                                Score {eng.signalStrengthScore > 0 ? `+${eng.signalStrengthScore}` : eng.signalStrengthScore}
-                              </span>
+                      {consensus.engines.map((eng, idx) => {
+                        const researchLabel = engineDirectionToResearchLabel(eng.direction);
+                        return (
+                          <button
+                            key={eng.engineId}
+                            type="button"
+                            onClick={() => {
+                              setActiveEngineTab(eng.engineId as EngineId);
+                              setNav('engines');
+                            }}
+                            className="text-left bg-[#11161F] hover:bg-[#151C28] border border-[#212A38] hover:border-[#324056] rounded-lg p-4 transition-colors flex flex-col justify-between gap-3 cursor-pointer"
+                          >
+                            <div className="space-y-1.5">
+                              <div className="flex items-center justify-between gap-2 text-[11px] text-[#7A889B]">
+                                <span>0{idx + 1}. Engine</span>
+                                <span className="num">
+                                  {`Score ${eng.signalStrengthScore > 0 ? `+${eng.signalStrengthScore}` : eng.signalStrengthScore}`}
+                                </span>
+                              </div>
+                              <div className="flex items-center justify-between gap-2">
+                                <h3 className="text-sm font-semibold text-[#F1F5F9] truncate">
+                                  {eng.engineName.replace(' Engine', '')}
+                                </h3>
+                                <span className={`text-[10px] font-bold num shrink-0 ${directionTone(researchLabel)}`}>
+                                  {researchLabel}
+                                </span>
+                              </div>
+                              <p className="text-xs text-[#8B98AB] line-clamp-2 leading-relaxed">
+                                {eng.reasonForSignal}
+                              </p>
                             </div>
-                            <div className="flex items-center justify-between gap-2">
-                              <h3 className="text-sm font-semibold text-[#F1F5F9] truncate">
-                                {eng.engineName.replace(' Engine', '')}
-                              </h3>
-                              <span className={`text-[11px] font-bold num shrink-0 ${directionTone(eng.tradeDecision ?? eng.direction)}`}>
-                                {eng.tradeDecision ?? eng.direction}
-                              </span>
-                            </div>
-                            <p className="text-xs text-[#8B98AB] line-clamp-2 leading-relaxed">
-                              {eng.reasonForSignal}
-                            </p>
-                          </div>
 
-                          <div className="pt-3 border-t border-[#1A2230] flex items-center justify-between text-[11px] num text-[#94A3B8]">
-                            <span>
-                              {eng.direction === 'WAIT'
-                                ? 'No active entry'
-                                : `E ${formatPrice(eng.entryPrice, symbol)} · SL ${formatPrice(eng.stopLoss, symbol)}`}
-                            </span>
-                            <span className="text-[#CBD5E1]">
-                              {eng.directionalProbability !== null
-                                ? `${eng.directionalProbability}% OOS`
-                                : 'Uncal.'}
-                            </span>
-                          </div>
-                        </button>
-                      ))}
+                            <div className="pt-3 border-t border-[#1A2230] flex items-center justify-between text-[11px] num text-[#94A3B8]">
+                              <span>
+                                {eng.direction === 'WAIT'
+                                  ? 'No active entry'
+                                  : `E ${formatPrice(eng.entryPrice, symbol)} · SL ${formatPrice(eng.stopLoss, symbol)} (hypothetical)`}
+                              </span>
+                              <span className="text-[#CBD5E1]">
+                                {eng.directionalProbability !== null
+                                  ? `${eng.directionalProbability}% OOS`
+                                  : 'Uncal.'}
+                              </span>
+                            </div>
+                          </button>
+                        );
+                      })}
                     </div>
                   </section>
                 )}
 
                 {/* Quick Multi-Asset Live Strip */}
                 {quotes.length > 0 && (
-                  <section className="space-y-3">
+                  <section key="overview-quotes" className="space-y-3">
                     <div className="flex items-center justify-between">
                       <h2 className="text-sm font-semibold text-[#F8FAFC] flex items-center gap-2">
                         <Activity className="w-4 h-4 text-[#D4A843]" />
-                        Key Instruments Snapshot
+                        <span>Key Instruments Snapshot</span>
                       </h2>
                       <button
                         type="button"
                         onClick={() => setNav('markets')}
                         className="text-xs text-[#D4A843] hover:underline cursor-pointer"
                       >
-                        View all {quotes.length} instruments →
+                        {`View all ${quotes.length} instruments →`}
                       </button>
                     </div>
                     <div className="bg-[#11161F] border border-[#212A38] rounded-lg grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-6 divide-x divide-y lg:divide-y-0 divide-[#1C2432]">
@@ -821,7 +976,7 @@ export default function App() {
                               {q.available ? formatPrice(q.price, q.symbol) : 'Unavailable'}
                             </div>
                             <div className="text-[10px] text-[#64748B] truncate mt-0.5">
-                              {q.provider ?? 'Offline'} {q.isProxy ? '· Proxy' : ''}
+                              {`${q.provider ?? 'Offline'}${q.isProxy ? ' · Proxy' : ''}`}
                             </div>
                           </button>
                         ))}
@@ -832,6 +987,7 @@ export default function App() {
                 {/* Full Structured Signal Output */}
                 {consensus && (
                   <SignalCard
+                    key="overview-signal-card"
                     signal={consensus.signal}
                     verdictLabel={consensus.verdict}
                     onSendToRiskDesk={handleSendToRiskDesk}
@@ -843,6 +999,7 @@ export default function App() {
             {/* VIEW: SEVEN ENGINE WORKSPACES */}
             {nav === 'engines' && (
               <EngineWorkspace
+                key="view-engines"
                 activeTab={activeEngineTab}
                 onSelectTab={setActiveEngineTab}
                 market={market}
@@ -863,8 +1020,10 @@ export default function App() {
             {/* VIEW: MULTI-TIMEFRAME HIERARCHY */}
             {nav === 'mtf' && (
               <MultiTimeframeWorkspace
+                key="view-mtf"
                 initialSymbol={symbol}
                 onOpenOnChart={(sym, tf) => {
+                  clearCachedSignals();
                   setSymbol(sym);
                   setTimeframe(tf);
                   setProvider('auto');
@@ -877,6 +1036,7 @@ export default function App() {
             {/* VIEW: CHART SCREENSHOT VISION */}
             {nav === 'vision' && (
               <ChartVisionWorkspace
+                key="view-vision"
                 initialTarget={visionTarget}
                 onSendToRiskDesk={handleSendToRiskDesk}
               />
@@ -884,17 +1044,19 @@ export default function App() {
 
             {/* VIEW: STRATEGY KNOWLEDGE & ACADEMY */}
             {nav === 'knowledge' && (
-              <StrategyKnowledgeWorkspace activeSymbol={symbol} quant={quant} />
+              <StrategyKnowledgeWorkspace key="view-knowledge" activeSymbol={symbol} quant={quant} />
             )}
 
             {/* VIEW: MARKETS / WATCHLIST */}
             {(nav === 'markets' || nav === 'watchlist') && (
               <MarketsWatchlistView
+                key={`view-${nav}`}
                 quotes={quotes}
                 loading={quotesLoading}
                 onRefresh={() => void loadQuotes()}
                 initialOnlyWatchlist={nav === 'watchlist'}
                 onAnalyzeSymbol={(sym) => {
+                  clearCachedSignals();
                   setSymbol(sym);
                   setProvider('auto');
                   setNav('overview');
@@ -903,22 +1065,26 @@ export default function App() {
               />
             )}
 
+            {/* VIEW: PAPER TRADING & ACCURACY ENGINE */}
+            {nav === 'paper' && <PaperTradingWorkspace key="view-paper" />}
+
             {/* VIEW: IMMUTABLE SIGNAL HISTORY */}
             {nav === 'signals' && (
-              <SignalHistoryView onSendToRiskDesk={handleSendToRiskDesk} />
+              <SignalHistoryView key="view-signals" onSendToRiskDesk={handleSendToRiskDesk} />
             )}
 
             {/* VIEW: PERFORMANCE ANALYTICS */}
-            {nav === 'performance' && <PerformanceAnalyticsView />}
+            {nav === 'performance' && <PerformanceAnalyticsView key="view-performance" />}
 
             {/* VIEW: WALK-FORWARD BACKTESTING */}
             {nav === 'backtest' && (
-              <BacktestingWorkspace initialSymbol={symbol} initialEngine={backtestEngine} />
+              <BacktestingWorkspace key="view-backtest" initialSymbol={symbol} initialEngine={backtestEngine} />
             )}
 
             {/* VIEW: RISK MANAGEMENT DESK */}
             {nav === 'risk' && (
               <RiskDeskWorkspace
+                key="view-risk"
                 prefillSignal={riskSignal}
                 currentSymbol={symbol}
                 currentPrice={market?.currentPrice ?? null}
@@ -926,10 +1092,10 @@ export default function App() {
             )}
 
             {/* VIEW: NOTIFICATIONS */}
-            {nav === 'alerts' && <NotificationsView />}
+            {nav === 'alerts' && <NotificationsView key="view-alerts" />}
 
             {/* VIEW: SETTINGS, API HEALTH, SUBSCRIPTIONS, TESTS & DOCS */}
-            {nav === 'settings' && <SettingsAndDocsView />}
+            {nav === 'settings' && <SettingsAndDocsView key="view-settings" />}
           </div>
         </main>
       </div>

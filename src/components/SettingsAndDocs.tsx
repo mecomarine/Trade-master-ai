@@ -27,12 +27,88 @@ interface ConfigIntegration {
   scope: string;
 }
 
+interface ServiceHealthSummary {
+  status: string;
+  timestamp: string;
+  quantEngine?: {
+    operational: boolean;
+    runtime: string;
+    latencyMs: number;
+    checkedAt: string;
+    error?: string;
+  };
+  marketData?: {
+    operational: boolean;
+    healthyCount: number;
+    totalCount: number;
+    healthyProviders: string[];
+    degradedProviders: string[];
+    checkedAt: string;
+    error?: string;
+  };
+  database?: {
+    configured: boolean;
+    operational: boolean;
+    latencyMs: number | null;
+    error?: string;
+  };
+  uptimeSeconds?: number;
+  nodeVersion?: string;
+  discoveredInstrumentCount?: number;
+  visionService?: {
+    provider: string;
+    primaryModel: string;
+    fallbackModel: string;
+    configured: boolean;
+    lastStatus: string;
+    lastModelUsed: string | null;
+    lastLatencyMs: number | null;
+    totalRequests: number;
+    successCount: number;
+    failureCount: number;
+    lastError: string | null;
+    lastCheckedAt: string | null;
+  };
+  apiUsage?: {
+    totalRequests: number;
+    failedRequests: number;
+    rateLimitedCount: number;
+    generalRateLimitPerMin: number;
+    heavyRateLimitPerMin: number;
+  };
+  recentErrors?: Array<{
+    timestamp: string;
+    method: string;
+    path: string;
+    status: number;
+    code: string;
+    message: string;
+  }>;
+  recentFailures?: Array<{
+    timestamp: string;
+    method: string;
+    path: string;
+    status: number;
+  }>;
+}
+
 export function SettingsAndDocsView({ initialTab = 'providers' }: { initialTab?: SubTab }) {
   const { firebaseUser, profile, signInWithGoogle, refreshProfile, authFetch } = useAuth();
   const [subTab, setSubTab] = useState<SubTab>(initialTab);
   const [providers, setProviders] = useState<ProviderHealthRow[]>([]);
   const [checkingHealth, setCheckingHealth] = useState(false);
   const [integrations, setIntegrations] = useState<ConfigIntegration[]>([]);
+  const [serviceHealth, setServiceHealth] = useState<ServiceHealthSummary | null>(null);
+  const [adminStatus, setAdminStatus] = useState<ServiceHealthSummary | null>(null);
+  const [adminPaperSummary, setAdminPaperSummary] = useState<{
+    enabled: boolean;
+    pausedByUser: boolean;
+    virtualStartingCapital: number;
+    lastFeedStatus: string;
+    openTrades: number;
+    completedTrades: number;
+    winRate: number | null;
+  } | null>(null);
   const [testResult, setTestResult] = useState<{
     passed: boolean;
     totalTests: number;
@@ -52,9 +128,10 @@ export function SettingsAndDocsView({ initialTab = 'providers' }: { initialTab?:
   const probeHealth = async () => {
     setCheckingHealth(true);
     try {
-      const [hRes, cRes] = await Promise.all([
+      const [hRes, cRes, sRes] = await Promise.all([
         fetch('/api/providers/health'),
         fetch('/api/config/status'),
+        fetch('/api/health?refresh=true'),
       ]);
       if (hRes.ok) {
         const d = await hRes.json();
@@ -63,6 +140,9 @@ export function SettingsAndDocsView({ initialTab = 'providers' }: { initialTab?:
       if (cRes.ok) {
         const c = await cRes.json();
         setIntegrations(c.integrations ?? []);
+      }
+      if (sRes.ok) {
+        setServiceHealth(await sRes.json());
       }
     } finally {
       setCheckingHealth(false);
@@ -74,12 +154,33 @@ export function SettingsAndDocsView({ initialTab = 'providers' }: { initialTab?:
   }, []);
 
   useEffect(() => {
-    if (subTab === 'account' && profile?.role === 'admin') {
+    if ((subTab === 'account' || subTab === 'providers') && profile?.role === 'admin') {
       void (async () => {
-        const r = await authFetch('/api/admin/audit-logs');
-        if (r.ok) {
-          const d = await r.json();
+        const [logRes, admRes, paperRes] = await Promise.all([
+          subTab === 'account' ? authFetch('/api/admin/audit-logs') : Promise.resolve(null),
+          authFetch('/api/admin/service-status'),
+          subTab === 'account' ? authFetch('/api/admin/paper/overview') : Promise.resolve(null),
+        ]);
+        if (logRes?.ok) {
+          const d = await logRes.json();
           setAuditRows(d.logs ?? []);
+        }
+        if (admRes.ok) {
+          setAdminStatus(await admRes.json());
+        }
+        if (paperRes?.ok) {
+          const p = await paperRes.json();
+          if (p?.config && p?.analytics) {
+            setAdminPaperSummary({
+              enabled: Boolean(p.config.enabled),
+              pausedByUser: Boolean(p.config.pausedByUser),
+              virtualStartingCapital: p.config.virtualStartingCapital ?? 10000,
+              lastFeedStatus: p.config.lastFeedStatus ?? 'IDLE',
+              openTrades: p.analytics.openTrades ?? 0,
+              completedTrades: p.analytics.completedTrades ?? 0,
+              winRate: p.analytics.winRate ?? null,
+            });
+          }
         }
       })();
     }
@@ -123,7 +224,7 @@ export function SettingsAndDocsView({ initialTab = 'providers' }: { initialTab?:
             ['providers', 'API & Provider Health'],
             ['subscriptions', 'Subscription Plans'],
             ['account', 'Settings & Security'],
-            ['tests', 'Python Quant Tests'],
+            ['tests', 'Quantitative Tests'],
             ['docs', 'Docs, Schema & Roadmap'],
           ] as const
         ).map(([id, label]) => (
@@ -156,9 +257,63 @@ export function SettingsAndDocsView({ initialTab = 'providers' }: { initialTab?:
               className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs bg-[#18202D] hover:bg-[#232F42] text-[#E6ECF5] border border-[#2C384D] rounded cursor-pointer"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${checkingHealth ? 'animate-spin' : ''}`} />
-              Re-Probe Providers
+              Re-Probe Services &amp; Feeds
             </button>
           </div>
+
+          {serviceHealth && (
+            <div className="bg-[#11161F] border border-[#212A38] rounded-lg grid grid-cols-1 md:grid-cols-3 divide-y md:divide-y-0 md:divide-x divide-[#1C2432] text-xs">
+              <div className="px-4 py-3.5">
+                <div className="text-[11px] text-[#7A889B]">Quantitative Engine</div>
+                <div
+                  className={`num font-semibold mt-0.5 ${
+                    serviceHealth.quantEngine?.operational ? 'text-[#10B981]' : 'text-[#EF4444]'
+                  }`}
+                >
+                  {serviceHealth.quantEngine?.operational ? 'OPERATIONAL' : 'OFFLINE'} ·{' '}
+                  {serviceHealth.quantEngine?.latencyMs ?? 0} ms
+                </div>
+                <div className="text-[11px] text-[#8B98AB] mt-0.5">
+                  {serviceHealth.quantEngine?.runtime ?? 'typescript-native'}
+                </div>
+              </div>
+              <div className="px-4 py-3.5">
+                <div className="text-[11px] text-[#7A889B]">Live Market Data Feeds</div>
+                <div
+                  className={`num font-semibold mt-0.5 ${
+                    serviceHealth.marketData?.operational ? 'text-[#10B981]' : 'text-[#EF4444]'
+                  }`}
+                >
+                  {serviceHealth.marketData?.operational ? 'OPERATIONAL' : 'DEGRADED'} ·{' '}
+                  {serviceHealth.marketData?.healthyCount ?? 0}/{serviceHealth.marketData?.totalCount ?? 0} Core Feeds
+                </div>
+                <div className="text-[11px] text-[#8B98AB] mt-0.5">
+                  Active: {serviceHealth.marketData?.healthyProviders.join(', ') || 'None'}
+                </div>
+              </div>
+              <div className="px-4 py-3.5">
+                <div className="text-[11px] text-[#7A889B]">Signal Ledger Database</div>
+                <div
+                  className={`num font-semibold mt-0.5 ${
+                    serviceHealth.database?.operational
+                      ? 'text-[#10B981]'
+                      : serviceHealth.database?.configured
+                      ? 'text-[#D97706]'
+                      : 'text-[#94A3B8]'
+                  }`}
+                >
+                  {serviceHealth.database?.operational
+                    ? `OPERATIONAL · ${serviceHealth.database.latencyMs} ms`
+                    : serviceHealth.database?.configured
+                    ? 'DEGRADED'
+                    : 'NOT CONFIGURED'}
+                </div>
+                <div className="text-[11px] text-[#8B98AB] mt-0.5">
+                  PostgreSQL (Cloud SQL) immutable signal &amp; audit storage
+                </div>
+              </div>
+            </div>
+          )}
 
           <div className="bg-[#11161F] border border-[#212A38] rounded-lg overflow-hidden">
             <div className="overflow-x-auto">
@@ -326,33 +481,187 @@ export function SettingsAndDocsView({ initialTab = 'providers' }: { initialTab?:
           </div>
 
           {profile?.role === 'admin' && (
-            <div className="bg-[#11161F] border border-[#212A38] rounded-lg overflow-hidden">
-              <div className="px-5 py-3 border-b border-[#1E2736] text-xs font-semibold text-[#F1F5F9]">
-                Admin Security & Operational Audit Log ({auditRows.length})
-              </div>
-              <div className="overflow-x-auto max-h-[340px]">
-                <table className="w-full text-xs">
-                  <thead>
-                    <tr className="text-[#7A889B] border-b border-[#1E2736]">
-                      <th className="text-left px-4 py-2 font-medium">Time (UTC)</th>
-                      <th className="text-left px-4 py-2 font-medium">Action</th>
-                      <th className="text-left px-4 py-2 font-medium">Resource</th>
-                      <th className="text-left px-4 py-2 font-medium">User</th>
-                      <th className="text-left px-4 py-2 font-medium">Status</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-[#1A2230] num text-[11px]">
-                    {auditRows.map((a) => (
-                      <tr key={a.id}>
-                        <td className="px-4 py-2 text-[#7A889B]">{a.createdAt.replace('T', ' ').slice(0, 19)}</td>
-                        <td className="px-4 py-2 text-[#E6ECF5]">{a.action}</td>
-                        <td className="px-4 py-2 text-[#CBD5E1]">{a.resource}</td>
-                        <td className="px-4 py-2 text-[#94A3B8] font-sans">{a.userEmail ?? 'Anonymous'}</td>
-                        <td className="px-4 py-2 text-[#10B981]">{a.status}</td>
+            <div key="admin-panel" className="space-y-6">
+              {adminStatus && (
+                <div className="bg-[#11161F] border border-[#212A38] rounded-lg p-5 space-y-3 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="font-semibold text-[#F1F5F9]">
+                      Admin Backend Service Status (/api/admin/service-status)
+                    </div>
+                    <span
+                      className={`num font-semibold ${
+                        adminStatus.status === 'ok' ? 'text-[#10B981]' : 'text-[#D97706]'
+                      }`}
+                    >
+                      {adminStatus.status.toUpperCase()} · Uptime {adminStatus.uptimeSeconds ?? 0}s · Node{' '}
+                      {adminStatus.nodeVersion}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <div className="p-3 bg-[#0B0F15] border border-[#1E2736] rounded">
+                      <div className="text-[11px] text-[#7A889B]">Quantitative Engine</div>
+                      <div
+                        className={`num font-semibold mt-0.5 ${
+                          adminStatus.quantEngine?.operational ? 'text-[#10B981]' : 'text-[#EF4444]'
+                        }`}
+                      >
+                        {adminStatus.quantEngine?.operational ? 'OPERATIONAL' : 'FAILED'}
+                      </div>
+                      <div className="text-[11px] text-[#8B98AB] mt-0.5">
+                        {adminStatus.quantEngine?.runtime}
+                      </div>
+                    </div>
+                    <div className="p-3 bg-[#0B0F15] border border-[#1E2736] rounded">
+                      <div className="text-[11px] text-[#7A889B]">Market Data Feeds</div>
+                      <div
+                        className={`num font-semibold mt-0.5 ${
+                          adminStatus.marketData?.operational ? 'text-[#10B981]' : 'text-[#EF4444]'
+                        }`}
+                      >
+                        {adminStatus.marketData?.operational ? 'OPERATIONAL' : 'UNAVAILABLE'} ·{' '}
+                        {adminStatus.marketData?.healthyCount}/{adminStatus.marketData?.totalCount}
+                      </div>
+                      <div className="text-[11px] text-[#8B98AB] mt-0.5">
+                        Discovered instruments: {adminStatus.discoveredInstrumentCount ?? '—'}
+                      </div>
+                    </div>
+                    <div className="p-3 bg-[#0B0F15] border border-[#1E2736] rounded">
+                      <div className="text-[11px] text-[#7A889B]">Database Ledger</div>
+                      <div
+                        className={`num font-semibold mt-0.5 ${
+                          adminStatus.database?.operational ? 'text-[#10B981]' : 'text-[#D97706]'
+                        }`}
+                      >
+                        {adminStatus.database?.operational ? 'CONNECTED' : 'UNAVAILABLE'}
+                      </div>
+                      <div className="text-[11px] text-[#8B98AB] mt-0.5">
+                        {adminStatus.database?.error ?? `Latency ${adminStatus.database?.latencyMs ?? '—'} ms`}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    {adminStatus.visionService && (
+                      <div className="p-3 bg-[#0B0F15] border border-[#1E2736] rounded space-y-1">
+                        <div className="text-[11px] text-[#7A889B]">AI Chart Vision Service</div>
+                        <div
+                          className={`num font-semibold ${
+                            !adminStatus.visionService.configured
+                              ? 'text-[#EF4444]'
+                              : adminStatus.visionService.lastStatus === 'DEGRADED'
+                              ? 'text-[#D97706]'
+                              : 'text-[#10B981]'
+                          }`}
+                        >
+                          {adminStatus.visionService.configured ? adminStatus.visionService.lastStatus : 'KEY MISSING'} ·{' '}
+                          {adminStatus.visionService.lastModelUsed ?? adminStatus.visionService.primaryModel}
+                        </div>
+                        <div className="text-[11px] text-[#8B98AB]">
+                          Requests: {adminStatus.visionService.totalRequests} ({adminStatus.visionService.successCount} ok /{' '}
+                          {adminStatus.visionService.failureCount} fail)
+                          {adminStatus.visionService.lastLatencyMs !== null ? ` · ${adminStatus.visionService.lastLatencyMs} ms` : ''}
+                        </div>
+                        {adminStatus.visionService.lastError && (
+                          <div className="text-[11px] text-[#FCA5A5]">{adminStatus.visionService.lastError}</div>
+                        )}
+                      </div>
+                    )}
+
+                    {adminStatus.apiUsage && (
+                      <div className="p-3 bg-[#0B0F15] border border-[#1E2736] rounded space-y-1">
+                        <div className="text-[11px] text-[#7A889B]">API Usage &amp; Rate Limits</div>
+                        <div className="num font-semibold text-[#E6ECF5]">
+                          {adminStatus.apiUsage.totalRequests} Requests · {adminStatus.apiUsage.failedRequests} 4xx/5xx ·{' '}
+                          {adminStatus.apiUsage.rateLimitedCount} 429s
+                        </div>
+                        <div className="text-[11px] text-[#8B98AB]">
+                          Limits: {adminStatus.apiUsage.generalRateLimitPerMin}/min general ·{' '}
+                          {adminStatus.apiUsage.heavyRateLimitPerMin}/min heavy/vision
+                        </div>
+                      </div>
+                    )}
+                  </div>
+
+                  {adminStatus.recentErrors && adminStatus.recentErrors.length > 0 && (
+                    <div className="pt-2 space-y-1.5">
+                      <div className="text-[11px] font-semibold text-[#FCA5A5]">
+                        Recent Sanitized Server Errors ({adminStatus.recentErrors.length})
+                      </div>
+                      <div className="max-h-40 overflow-y-auto divide-y divide-[#1A2230] bg-[#0B0F15] border border-[#1E2736] rounded">
+                        {adminStatus.recentErrors.map((er, idx) => (
+                          <div key={idx} className="px-3 py-1.5 text-[11px] flex flex-wrap justify-between gap-2">
+                            <span className="num text-[#FCA5A5]">
+                              {er.method} {er.path} ({er.status} {er.code})
+                            </span>
+                            <span className="text-[#CBD5E1]">{er.message}</span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {adminPaperSummary && (
+                <div className="bg-[#11161F] border border-[#212A38] rounded-lg p-5 space-y-2 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="font-semibold text-[#F1F5F9]">
+                      Admin Paper Trading Engine Summary (PAPER_SIMULATION_ONLY)
+                    </div>
+                    <span
+                      className={`num font-semibold ${
+                        adminPaperSummary.enabled && !adminPaperSummary.pausedByUser
+                          ? 'text-[#10B981]'
+                          : 'text-[#D97706]'
+                      }`}
+                    >
+                      {!adminPaperSummary.enabled
+                        ? 'DISABLED'
+                        : adminPaperSummary.pausedByUser
+                        ? 'PAUSED'
+                        : 'ACTIVE'}{' '}
+                      · Feed {adminPaperSummary.lastFeedStatus}
+                    </span>
+                  </div>
+                  <div className="text-[#CBD5E1] num">
+                    {`Starting Capital: $${adminPaperSummary.virtualStartingCapital.toLocaleString()} · Open Positions: ${adminPaperSummary.openTrades} · Completed: ${adminPaperSummary.completedTrades} · Win Rate: ${
+                      adminPaperSummary.winRate !== null ? `${adminPaperSummary.winRate}%` : 'Pending'
+                    }`}
+                  </div>
+                  <div className="text-[11px] text-[#7A889B]">
+                    Open Paper Trading → Admin Control Centre in the left sidebar to modify sizing, virtual capital, or inspect full execution logs.
+                  </div>
+                </div>
+              )}
+
+              <div className="bg-[#11161F] border border-[#212A38] rounded-lg overflow-hidden">
+                <div className="px-5 py-3 border-b border-[#1E2736] text-xs font-semibold text-[#F1F5F9]">
+                  Admin Security &amp; Operational Audit Log ({auditRows.length})
+                </div>
+                <div className="overflow-x-auto max-h-[340px]">
+                  <table className="w-full text-xs">
+                    <thead>
+                      <tr className="text-[#7A889B] border-b border-[#1E2736]">
+                        <th className="text-left px-4 py-2 font-medium">Time (UTC)</th>
+                        <th className="text-left px-4 py-2 font-medium">Action</th>
+                        <th className="text-left px-4 py-2 font-medium">Resource</th>
+                        <th className="text-left px-4 py-2 font-medium">User</th>
+                        <th className="text-left px-4 py-2 font-medium">Status</th>
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
+                    </thead>
+                    <tbody className="divide-y divide-[#1A2230] num text-[11px]">
+                      {auditRows.map((a) => (
+                        <tr key={a.id}>
+                          <td className="px-4 py-2 text-[#7A889B]">{a.createdAt.replace('T', ' ').slice(0, 19)}</td>
+                          <td className="px-4 py-2 text-[#E6ECF5]">{a.action}</td>
+                          <td className="px-4 py-2 text-[#CBD5E1]">{a.resource}</td>
+                          <td className="px-4 py-2 text-[#94A3B8] font-sans">{a.userEmail ?? 'Anonymous'}</td>
+                          <td className="px-4 py-2 text-[#10B981]">{a.status}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
               </div>
             </div>
           )}
@@ -363,9 +672,9 @@ export function SettingsAndDocsView({ initialTab = 'providers' }: { initialTab?:
         <div className="bg-[#11161F] border border-[#212A38] rounded-lg p-5 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-4">
             <div>
-              <h2 className="text-sm font-semibold text-[#F8FAFC]">Python 3.11 Indicator Unit Test Suite</h2>
+              <h2 className="text-sm font-semibold text-[#F8FAFC]">TypeScript Quantitative Indicator Unit Test Suite</h2>
               <p className="text-xs text-[#8B98AB] mt-0.5">
-                Executes quant_engine/test_indicators.py live on the server verifying EMA, SMA, Wilder RSI, MACD, ATR, ADX, Bollinger Bands, Stochastic, VWAP, Pivots, Fibonacci, swings, candlesticks & regression.
+                Executes src/server/quantIndicators.test.ts in-process on the Node.js server verifying EMA, SMA, Wilder RSI, MACD, ATR, ADX, Bollinger Bands, Stochastic, VWAP, Pivots, Fibonacci, swings, candlesticks, SMC, causality &amp; strategy gating.
               </p>
             </div>
             <button

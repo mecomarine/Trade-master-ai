@@ -1,6 +1,6 @@
 import { ArrowUpRight } from 'lucide-react';
 import { formatDisplayPair, formatPrice } from '../shared/instruments.ts';
-import type { StructuredSignal } from '../shared/types.ts';
+import { engineDirectionToResearchLabel, type StructuredSignal } from '../shared/types.ts';
 
 interface Props {
   signal: StructuredSignal;
@@ -9,9 +9,9 @@ interface Props {
 }
 
 export function directionTone(dir: string): string {
-  if (dir.includes('BUY') || dir === 'BULLISH') return 'text-[#10B981]';
-  if (dir.includes('SELL') || dir === 'BEARISH') return 'text-[#EF4444]';
-  if (dir === 'NO TRADE') return 'text-[#94A3B8]';
+  if (dir.includes('BUY') || dir.includes('BULLISH')) return 'text-[#10B981]';
+  if (dir.includes('SELL') || dir.includes('BEARISH')) return 'text-[#EF4444]';
+  if (dir === 'NO TRADE' || dir.includes('NEUTRAL')) return 'text-[#94A3B8]';
   return 'text-[#D97706]';
 }
 
@@ -25,7 +25,22 @@ function qualityBarColor(score: number): string {
 export function SignalCard({ signal, verdictLabel, onSendToRiskDesk }: Props) {
   const sym = signal.asset;
   const isWait = signal.direction === 'WAIT';
-  const decision = signal.tradeDecision ?? (isWait ? 'NO TRADE' : `${signal.direction} NOW`);
+  const isIndividualEngine = signal.engineId !== 'consensus';
+  const consensusFallback = isWait
+    ? 'NO TRADE'
+    : signal.direction === 'BUY'
+    ? 'BULLISH BIAS — NOT AN ENTRY'
+    : signal.direction === 'SELL'
+    ? 'BEARISH BIAS — NOT AN ENTRY'
+    : 'NO TRADE';
+  const decision = isIndividualEngine
+    ? engineDirectionToResearchLabel(signal.direction)
+    : signal.tradeDecision ?? consensusFallback;
+  const rawLifecycleState = signal.signalState ?? 'WAITING FOR CONFIRMATION';
+  const lifecycleState =
+    isIndividualEngine && (rawLifecycleState === 'ENTER NOW' || rawLifecycleState === 'ENTRY READY')
+      ? 'WAITING FOR CONFIRMATION'
+      : rawLifecycleState;
   const exec = signal.executionPlan;
   const sq = signal.signalQuality;
   const rat = signal.decisionRationale;
@@ -33,34 +48,49 @@ export function SignalCard({ signal, verdictLabel, onSendToRiskDesk }: Props) {
   const fields: Array<{ label: string; value: string; mono?: boolean; tone?: string }> = [
     { label: 'Asset', value: formatDisplayPair(signal.asset), mono: true },
     {
-      label: 'Trade Decision (6-State)',
+      label: isIndividualEngine ? 'Research Bias (Non-Actionable)' : 'Trade Decision (6-State)',
       value: decision,
       mono: true,
       tone: directionTone(decision),
     },
     {
-      label: 'Direction / Verdict',
-      value: verdictLabel ? `${verdictLabel} (${signal.direction})` : `${signal.direction} · ${signal.signalType}`,
+      label: 'Signal Lifecycle State',
+      value: lifecycleState,
       mono: true,
-      tone: directionTone(verdictLabel ?? signal.direction),
+      tone:
+        lifecycleState === 'ENTER NOW' || lifecycleState === 'ENTRY READY'
+          ? 'text-[#10B981]'
+          : lifecycleState === 'SIGNAL INVALIDATED' || lifecycleState === 'DATA UNAVAILABLE' || lifecycleState === 'SIGNAL EXPIRED'
+          ? 'text-[#EF4444]'
+          : 'text-[#D97706]',
+    },
+    {
+      label: 'Direction / Verdict',
+      value: isIndividualEngine
+        ? engineDirectionToResearchLabel(signal.direction)
+        : verdictLabel
+        ? `${verdictLabel} (${signal.direction})`
+        : `${signal.direction} · ${signal.signalType}`,
+      mono: true,
+      tone: directionTone(isIndividualEngine ? decision : verdictLabel ?? signal.direction),
     },
     { label: 'Timeframe', value: signal.timeframeLabel, mono: true },
     { label: 'Current Market Price', value: formatPrice(signal.currentMarketPrice, sym), mono: true },
     {
-      label: 'Theoretical Chart Entry',
+      label: isIndividualEngine ? 'Theoretical Chart Entry (hypothetical)' : 'Theoretical Chart Entry',
       value: isWait
         ? 'No active entry'
         : signal.entryZone
-        ? `${formatPrice(signal.entryPrice, sym)}  (${formatPrice(signal.entryZone.low, sym)} – ${formatPrice(signal.entryZone.high, sym)})`
-        : formatPrice(signal.entryPrice, sym),
+        ? `${formatPrice(signal.entryPrice, sym)}  (${formatPrice(signal.entryZone.low, sym)} – ${formatPrice(signal.entryZone.high, sym)})${isIndividualEngine ? ' (hypothetical)' : ''}`
+        : `${formatPrice(signal.entryPrice, sym)}${isIndividualEngine ? ' (hypothetical)' : ''}`,
       mono: true,
       tone: isWait ? 'text-[#8B98AB]' : 'text-[#D4A843]',
     },
     {
-      label: 'Executable Broker Entry (Est.)',
+      label: isIndividualEngine ? 'Executable Broker Entry (hypothetical)' : 'Executable Broker Entry (Est.)',
       value: isWait || !exec?.executableBrokerEntry
         ? '—'
-        : `${formatPrice(exec.executableBrokerEntry, sym)} (${exec.quoteCurrency})`,
+        : `${formatPrice(exec.executableBrokerEntry, sym)} (${exec.quoteCurrency})${isIndividualEngine ? ' (hypothetical)' : ''}`,
       mono: true,
       tone: isWait ? 'text-[#64748B]' : 'text-[#F8FAFC]',
     },
@@ -71,25 +101,25 @@ export function SignalCard({ signal, verdictLabel, onSendToRiskDesk }: Props) {
       tone: 'text-[#94A3B8]',
     },
     {
-      label: 'Stop Loss',
-      value: isWait ? '—' : formatPrice(signal.stopLoss, sym),
+      label: isIndividualEngine ? 'Stop Loss (hypothetical)' : 'Stop Loss',
+      value: isWait ? '—' : `${formatPrice(signal.stopLoss, sym)}${isIndividualEngine ? ' (hypothetical)' : ''}`,
       mono: true,
       tone: isWait ? 'text-[#64748B]' : 'text-[#EF4444]',
     },
     {
-      label: 'Take Profit 1 (1.5R)',
-      value: isWait ? '—' : formatPrice(signal.takeProfit1, sym),
+      label: isIndividualEngine ? 'Take Profit 1 (1.5R, hypothetical)' : 'Take Profit 1 (1.5R)',
+      value: isWait ? '—' : `${formatPrice(signal.takeProfit1, sym)}${isIndividualEngine ? ' (hypothetical)' : ''}`,
       mono: true,
       tone: isWait ? 'text-[#64748B]' : 'text-[#10B981]',
     },
     {
-      label: 'Take Profit 2 (2.5R)',
-      value: isWait ? '—' : formatPrice(signal.takeProfit2, sym),
+      label: isIndividualEngine ? 'Take Profit 2 (2.5R, hypothetical)' : 'Take Profit 2 (2.5R)',
+      value: isWait ? '—' : `${formatPrice(signal.takeProfit2, sym)}${isIndividualEngine ? ' (hypothetical)' : ''}`,
       mono: true,
       tone: isWait ? 'text-[#64748B]' : 'text-[#10B981]',
     },
     {
-      label: 'Net R:R (TP1 / TP2 after costs)',
+      label: isIndividualEngine ? 'Net R:R (hypothetical)' : 'Net R:R (TP1 / TP2 after costs)',
       value: isWait
         ? '—'
         : exec?.netRiskToRewardTp1 !== null && exec?.netRiskToRewardTp1 !== undefined
@@ -159,6 +189,14 @@ export function SignalCard({ signal, verdictLabel, onSendToRiskDesk }: Props) {
           </button>
         )}
       </div>
+
+      {/* Explicit Engine Execution Failure Banner (isolated engine fault) */}
+      {signal.executionStatus === 'ERROR' && (
+        <div className="px-5 py-2.5 border-b border-[#EF4444]/40 bg-[#1C1215] text-xs text-[#FCA5A5]">
+          <span className="font-semibold text-[#FECACA] mr-2">Engine Status: ERROR</span>
+          {signal.executionError ?? 'Quantitative engine failed validation and was isolated from directional voting.'}
+        </div>
+      )}
 
       {/* Explicit 6-State Decision Rationale */}
       {rat && (

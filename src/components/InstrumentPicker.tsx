@@ -100,7 +100,7 @@ export function InstrumentPicker({
   const canUseDirect = cleanTyped.length >= 4 && cleanTyped.length <= 14 && resolveInstrumentSpec(cleanTyped) !== null;
 
   return (
-    <>
+    <span className="inline-block">
       <button
         type="button"
         onClick={() => setOpen(true)}
@@ -115,6 +115,7 @@ export function InstrumentPicker({
 
       {open && (
         <div
+          key="instrument-picker-modal"
           className="fixed inset-0 z-50 bg-black/70 flex items-start justify-center pt-12 sm:pt-20 px-4"
           onClick={() => setOpen(false)}
         >
@@ -198,6 +199,7 @@ export function InstrumentPicker({
             <div className="flex-1 overflow-y-auto divide-y divide-[#18202D] text-xs">
               {allowEmpty && (
                 <button
+                  key="allow-empty-option"
                   type="button"
                   onClick={() => {
                     onChange('');
@@ -210,6 +212,7 @@ export function InstrumentPicker({
               )}
               {allowAll && (
                 <button
+                  key="allow-all-option"
                   type="button"
                   onClick={() => {
                     onChange('ALL');
@@ -222,12 +225,12 @@ export function InstrumentPicker({
               )}
 
               {loading && items.length === 0 ? (
-                <div className="p-8 flex items-center justify-center gap-2 text-[#7A889B]">
+                <div key="picker-loading" className="p-8 flex items-center justify-center gap-2 text-[#7A889B]">
                   <Loader2 className="w-4 h-4 animate-spin" />
-                  Discovering live exchange & FX pairs...
+                  <span>Discovering live exchange &amp; FX pairs...</span>
                 </div>
               ) : items.length === 0 ? (
-                <div className="p-6 text-center space-y-2 text-[#8B98AB]">
+                <div key="picker-empty" className="p-6 text-center space-y-2 text-[#8B98AB]">
                   <p>No cached catalogue match for &ldquo;{search}&rdquo;.</p>
                   {canUseDirect && (
                     <button
@@ -243,12 +246,12 @@ export function InstrumentPicker({
                   )}
                 </div>
               ) : (
-                <>
-                  {items.map((item) => {
+                <div key="picker-items-list" className="divide-y divide-[#18202D]">
+                  {items.map((item, idx) => {
                     const isSelected = item.symbol === value;
                     return (
                       <button
-                        key={`${item.symbol}-${item.quoteCurrency}`}
+                        key={`${item.symbol}-${item.quoteCurrency}-${item.providerId}-${idx}`}
                         type="button"
                         onClick={() => {
                           onChange(item.symbol, item);
@@ -273,10 +276,10 @@ export function InstrumentPicker({
                         <div className="text-right shrink-0">
                           <div className="text-[11px] text-[#CBD5E1]">{item.exchangeOrBroker}</div>
                           <div className="text-[10px] num text-[#64748B]">
-                            {item.providerSymbol}
-                            {item.alternateProviders.length > 0
-                              ? ` (+${item.alternateProviders.length} alt)`
-                              : ''}
+                            <span>{item.providerSymbol}</span>
+                            {item.alternateProviders.length > 0 && (
+                              <span>{` (+${item.alternateProviders.length} alt)`}</span>
+                            )}
                           </div>
                         </div>
                       </button>
@@ -287,15 +290,15 @@ export function InstrumentPicker({
                       Showing {items.length} of {filteredCount.toLocaleString()} matching instruments — refine search to narrow further.
                     </div>
                   )}
-                </>
+                </div>
               )}
 
               {/* Quick core fallback if catalogue empty on cold start */}
               {!loading && items.length === 0 && !search && (
-                <>
+                <div key="picker-fallback-list" className="divide-y divide-[#18202D]">
                   {INSTRUMENTS.map((i) => (
                     <button
-                      key={i.symbol}
+                      key={`fallback-${i.symbol}`}
                       type="button"
                       onClick={() => {
                         onChange(i.symbol);
@@ -307,12 +310,12 @@ export function InstrumentPicker({
                       <span className="text-[#8B98AB]">{i.name}</span>
                     </button>
                   ))}
-                </>
+                </div>
               )}
             </div>
           </div>
         </div>
       )}
-    </>
+    </span>
   );
 }

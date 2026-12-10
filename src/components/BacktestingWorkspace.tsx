@@ -248,7 +248,7 @@ export function BacktestingWorkspace({
             Continuous Strategy Testing &amp; Walk-Forward Laboratory
           </h2>
           <p className="text-xs text-[#8B98AB] mt-0.5">
-            Strictly causal Python 3.11 replay on real OHLC history · Spread, slippage &amp; commission deducted · Losing runs are never deleted · Compares all 6 engines identically
+            Strictly causal in-process quantitative replay on real OHLC history · Spread, slippage &amp; commission deducted · Losing runs are never deleted · Compares all 6 engines identically
           </p>
         </div>
         <button

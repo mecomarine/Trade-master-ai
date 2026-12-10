@@ -102,8 +102,15 @@ export const signals = pgTable(
     invalidationConditions: text('invalidation_conditions').notNull(),
     reasonSummary: text('reason_summary').notNull(),
     structuredPayload: jsonb('structured_payload').$type<Record<string, unknown>>().notNull(),
+    confidenceScore: doublePrecision('confidence_score'),
+    signalStrengthScore: integer('signal_strength_score'),
+    signalStatus: text('signal_status').notNull().default('WAITING FOR CONFIRMATION'),
+    marketConditions: jsonb('market_conditions').$type<Record<string, unknown>>().notNull().default({}),
+    rejectionReason: text('rejection_reason'),
+    executionPrice: doublePrecision('execution_price'),
+    closedAt: timestamp('closed_at', { withTimezone: true }),
     // Forward price audit columns (append-evaluated from subsequent real OHLC candles)
-    outcome: text('outcome').notNull().default('OPEN'), // OPEN | TP1_HIT | TP2_HIT | TP3_HIT | SL_HIT | EXPIRED | NO_TRADE
+    outcome: text('outcome').notNull().default('OPEN'), // OPEN | TP1_HIT | TP2_HIT | TP3_HIT | SL_HIT | AMBIGUOUS | EXPIRED | INVALIDATED | REJECTED | NO_TRADE
     subsequentHigh: doublePrecision('subsequent_high'),
     subsequentLow: doublePrecision('subsequent_low'),
     mfePrice: doublePrecision('mfe_price'),
@@ -272,4 +279,107 @@ export const strategyLabRuns = pgTable(
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
   },
   (t) => [index('strategy_lab_strategy_idx').on(t.strategyId, t.symbol, t.timeframe)]
+);
+
+// ── Automated Paper Trading & Accuracy Engine Tables (Strictly Simulation Only) ──
+export const paperEngineConfig = pgTable('paper_engine_config', {
+  id: integer('id').primaryKey().default(1),
+  enabled: boolean('enabled').notNull().default(true),
+  pausedByUser: boolean('paused_by_user').notNull().default(false),
+  virtualStartingCapital: doublePrecision('virtual_starting_capital').notNull().default(10000),
+  positionSizingMode: text('position_sizing_mode').notNull().default('risk_percent'), // 'risk_percent' | 'fixed_lot' | 'fixed_usd'
+  riskPerTradePct: doublePrecision('risk_per_trade_pct').notNull().default(0.5),
+  fixedLotSize: doublePrecision('fixed_lot_size').notNull().default(0.1),
+  fixedUsdRisk: doublePrecision('fixed_usd_risk').notNull().default(50),
+  maxSimultaneousTrades: integer('max_simultaneous_trades').notNull().default(5),
+  supportedInstruments: jsonb('supported_instruments')
+    .$type<string[]>()
+    .notNull()
+    .default(['XAUUSD', 'EURUSD', 'GBPUSD', 'USDJPY', 'NAS100', 'BTCUSD']),
+  monitoredTimeframes: jsonb('monitored_timeframes').$type<string[]>().notNull().default(['15m', '1h']),
+  lastTickAt: timestamp('last_tick_at', { withTimezone: true }),
+  lastFeedStatus: text('last_feed_status').notNull().default('IDLE'), // 'CONNECTED' | 'DEGRADED' | 'DISCONNECTED' | 'IDLE'
+  lastFeedError: text('last_feed_error'),
+  updatedByEmail: text('updated_by_email'),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+});
+
+export const paperTrades = pgTable(
+  'paper_trades',
+  {
+    id: serial('id').primaryKey(),
+    signalId: integer('signal_id').references(() => signals.id, { onDelete: 'restrict' }),
+    batchId: text('batch_id').notNull(),
+    dedupKey: text('dedup_key').notNull(),
+    userUid: text('user_uid').references(() => users.uid, { onDelete: 'set null' }),
+    symbol: text('symbol').notNull(),
+    timeframe: text('timeframe').notNull(),
+    engineId: text('engine_id').notNull(),
+    strategyId: text('strategy_id').notNull(),
+    strategyName: text('strategy_name').notNull(),
+    direction: text('direction').notNull(), // BUY | SELL
+    tradeDecision: text('trade_decision').notNull(), // BUY NOW | SELL NOW | BUY ON RETEST | SELL ON RETEST
+    status: text('status').notNull().default('OPEN'), // OPEN | CLOSED_WIN | CLOSED_LOSS | CLOSED_AMBIGUOUS | CLOSED_MANUAL | EXPIRED | REJECTED
+    outcome: text('outcome').notNull().default('OPEN'), // OPEN | TP_HIT | SL_HIT | AMBIGUOUS | EXPIRED | INVALIDATED | REJECTED | MANUAL_CLOSE
+    requestedEntryPrice: doublePrecision('requested_entry_price').notNull(),
+    entryPrice: doublePrecision('entry_price').notNull(),
+    stopLoss: doublePrecision('stop_loss').notNull(),
+    takeProfit: doublePrecision('take_profit').notNull(),
+    takeProfit2: doublePrecision('take_profit_2'),
+    takeProfit3: doublePrecision('take_profit_3'),
+    currentPrice: doublePrecision('current_price').notNull(),
+    exitPrice: doublePrecision('exit_price'),
+    lotSize: doublePrecision('lot_size').notNull(),
+    units: doublePrecision('units').notNull(),
+    riskAmountUsd: doublePrecision('risk_amount_usd').notNull(),
+    spreadPipsApplied: doublePrecision('spread_pips_applied').notNull().default(0),
+    slippagePipsApplied: doublePrecision('slippage_pips_applied').notNull().default(0),
+    unrealizedPnlUsd: doublePrecision('unrealized_pnl_usd').notNull().default(0),
+    realizedPnlUsd: doublePrecision('realized_pnl_usd'),
+    realizedR: doublePrecision('realized_r'),
+    plannedRiskToReward: doublePrecision('planned_risk_to_reward'),
+    realizedRiskToReward: doublePrecision('realized_risk_to_reward'),
+    highestPriceSeen: doublePrecision('highest_price_seen').notNull(),
+    lowestPriceSeen: doublePrecision('lowest_price_seen').notNull(),
+    mfeUsd: doublePrecision('mfe_usd').notNull().default(0),
+    maeUsd: doublePrecision('mae_usd').notNull().default(0),
+    ambiguousReason: text('ambiguous_reason'),
+    gapOrSlippageNote: text('gap_or_slippage_note'),
+    marketConditions: jsonb('market_conditions').$type<Record<string, unknown>>().notNull().default({}),
+    dataProvider: text('data_provider').notNull(),
+    mappedSymbol: text('mapped_symbol').notNull(),
+    signalTimestamp: timestamp('signal_timestamp', { withTimezone: true }).notNull(),
+    openedAt: timestamp('opened_at', { withTimezone: true }).defaultNow().notNull(),
+    lastPriceUpdatedAt: timestamp('last_price_updated_at', { withTimezone: true }).defaultNow().notNull(),
+    closedAt: timestamp('closed_at', { withTimezone: true }),
+    durationSeconds: integer('duration_seconds'),
+    executionMode: text('execution_mode').notNull().default('PAPER_SIMULATION_ONLY'),
+  },
+  (t) => [
+    uniqueIndex('paper_trades_dedup_key_idx').on(t.dedupKey),
+    index('paper_trades_status_idx').on(t.status),
+    index('paper_trades_symbol_tf_idx').on(t.symbol, t.timeframe),
+    index('paper_trades_strategy_idx').on(t.strategyId),
+    index('paper_trades_opened_idx').on(t.openedAt),
+  ]
+);
+
+export const paperEngineLogs = pgTable(
+  'paper_engine_logs',
+  {
+    id: serial('id').primaryKey(),
+    level: text('level').notNull().default('INFO'), // INFO | WARN | ERROR
+    eventType: text('event_type').notNull(),
+    symbol: text('symbol'),
+    timeframe: text('timeframe'),
+    tradeId: integer('trade_id'),
+    signalId: integer('signal_id'),
+    message: text('message').notNull(),
+    details: jsonb('details').$type<Record<string, unknown>>().notNull().default({}),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => [
+    index('paper_logs_created_idx').on(t.createdAt),
+    index('paper_logs_event_idx').on(t.eventType),
+  ]
 );

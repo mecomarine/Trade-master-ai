@@ -462,7 +462,7 @@ export function RiskDeskWorkspace({
         {/* Output Panel */}
         <div className="space-y-4">
           {result && (
-            <>
+            <div key="risk-result" className="space-y-4">
               {result.blockedByGuardrail && (
                 <div className="p-4 rounded-lg border border-[#EF4444]/50 bg-[#EF4444]/10 text-xs text-[#FCA5A5] space-y-1">
                   <div className="font-semibold flex items-center gap-2">
@@ -585,7 +585,7 @@ export function RiskDeskWorkspace({
                   </ul>
                 </div>
               )}
-            </>
+            </div>
           )}
         </div>
       </div>

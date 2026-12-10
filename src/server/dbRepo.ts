@@ -1,4 +1,4 @@
-import { and, desc, eq } from 'drizzle-orm';
+import { and, desc, eq, gte, lte, ne } from 'drizzle-orm';
 import { db, isDatabaseConfigured } from '../db/index.ts';
 import {
   auditLogs,
@@ -61,60 +61,120 @@ export async function saveImmutableSignalBatch(params: {
   userUid: string | null;
   consensus: ConsensusAnalysis;
   sourceType: 'live_ohlc' | 'chart_screenshot';
-}): Promise<number[]> {
-  if (!isDatabaseConfigured()) return [];
+}): Promise<{ ids: number[]; consensusSignalId: number | null; duplicateSkipped: boolean }> {
+  if (!isDatabaseConfigured()) return { ids: [], consensusSignalId: null, duplicateSkipped: false };
   try {
     const { consensus, userUid, sourceType } = params;
+
+    // Duplicate-signal prevention: skip re-inserting identical live OHLC bar + consensus verdict
+    if (sourceType === 'live_ohlc') {
+      const existing = await db
+        .select({ id: signals.id, batchId: signals.batchId })
+        .from(signals)
+        .where(
+          and(
+            eq(signals.engineId, 'consensus'),
+            eq(signals.symbol, consensus.signal.asset),
+            eq(signals.timeframe, consensus.signal.timeframe),
+            eq(signals.dataTimestamp, consensus.signal.dataSource.timestamp),
+            eq(signals.consensusVerdict, consensus.verdict)
+          )
+        )
+        .orderBy(desc(signals.createdAt))
+        .limit(1);
+
+      if (existing[0]?.batchId) {
+        const existingBatchRows = await db
+          .select({ id: signals.id, engineId: signals.engineId })
+          .from(signals)
+          .where(eq(signals.batchId, existing[0].batchId));
+        return {
+          ids: existingBatchRows.map((r) => r.id),
+          consensusSignalId: existingBatchRows.find((r) => r.engineId === 'consensus')?.id ?? existing[0].id,
+          duplicateSkipped: true,
+        };
+      }
+    }
+
     const allToInsert: Array<{ sig: StructuredSignal; isConsensus: boolean }> = [
       { sig: consensus.signal, isConsensus: true },
       ...consensus.engines.map((e) => ({ sig: e, isConsensus: false })),
     ];
 
-    const values = allToInsert.map(({ sig, isConsensus }) => ({
-      userUid,
-      batchId: consensus.batchId,
-      engineId: sig.engineId,
-      engineName: sig.engineName,
-      symbol: sig.asset,
-      timeframe: sig.timeframe,
-      direction: sig.direction,
-      tradeDecision: sig.tradeDecision ?? (sig.direction === 'WAIT' ? 'NO TRADE' : `${sig.direction} NOW`),
-      strategyId: sig.strategyId ?? (sig.engineId === 'consensus' ? 'meta_consensus_neff' : sig.engineId),
-      consensusVerdict: isConsensus ? consensus.verdict : null,
-      signalType: sig.signalType,
-      sourceType,
-      signalTimestamp: new Date(sig.dataSource.timestamp),
-      currentMarketPrice: sig.currentMarketPrice,
-      entryPrice: sig.entryPrice,
-      entryZoneLow: sig.entryZone?.low ?? null,
-      entryZoneHigh: sig.entryZone?.high ?? null,
-      stopLoss: sig.stopLoss,
-      takeProfit1: sig.takeProfit1,
-      takeProfit2: sig.takeProfit2,
-      takeProfit3: sig.takeProfit3,
-      riskToReward: sig.riskToReward,
-      directionalProbability: sig.directionalProbability,
-      probabilityCalibrationNote: sig.probabilityCalibration.note,
-      marketRegime: sig.marketRegime,
-      engineAgreementCount: isConsensus
-        ? Math.max(consensus.agreement.buyCount, consensus.agreement.sellCount)
-        : null,
-      engineAgreementTotal: isConsensus ? consensus.agreement.totalEngines : null,
-      effectiveIndependentEngines: isConsensus ? consensus.agreement.effectiveIndependentEngines : null,
-      dataProvider: sig.dataSource.provider,
-      mappedSymbol: sig.dataSource.mappedSymbol,
-      dataTimestamp: sig.dataSource.timestamp,
-      dataDelaySeconds: sig.dataSource.delaySeconds,
-      signalExpiration: sig.signalExpiration,
-      invalidationConditions: sig.signalInvalidation,
-      reasonSummary: sig.reasonForSignal,
-      structuredPayload: sig as unknown as Record<string, unknown>,
-      outcome: sig.direction === 'WAIT' ? 'NO_TRADE' : 'OPEN',
-      isImmutable: true,
-    }));
+    const values = allToInsert.map(({ sig, isConsensus }) => {
+      const isWait = sig.direction === 'WAIT';
+      const noTradeReason = isWait
+        ? sig.decisionRationale?.noTradeReason ?? sig.decisionRationale?.whySelected ?? sig.reasonForSignal
+        : null;
+      return {
+        userUid,
+        batchId: consensus.batchId,
+        engineId: sig.engineId,
+        engineName: sig.engineName,
+        symbol: sig.asset,
+        timeframe: sig.timeframe,
+        direction: sig.direction,
+        tradeDecision: sig.tradeDecision ?? (isWait ? 'NO TRADE' : `${sig.direction} NOW`),
+        strategyId: sig.strategyId ?? (sig.engineId === 'consensus' ? 'meta_consensus_neff' : sig.engineId),
+        consensusVerdict: isConsensus ? consensus.verdict : null,
+        signalType: sig.signalType,
+        sourceType,
+        signalTimestamp: new Date(sig.dataSource.timestamp),
+        currentMarketPrice: sig.currentMarketPrice,
+        entryPrice: sig.entryPrice,
+        entryZoneLow: sig.entryZone?.low ?? null,
+        entryZoneHigh: sig.entryZone?.high ?? null,
+        stopLoss: sig.stopLoss,
+        takeProfit1: sig.takeProfit1,
+        takeProfit2: sig.takeProfit2,
+        takeProfit3: sig.takeProfit3,
+        riskToReward: sig.riskToReward,
+        directionalProbability: sig.directionalProbability,
+        probabilityCalibrationNote: sig.probabilityCalibration.note,
+        marketRegime: sig.marketRegime,
+        engineAgreementCount: isConsensus
+          ? Math.max(consensus.agreement.buyCount, consensus.agreement.sellCount)
+          : null,
+        engineAgreementTotal: isConsensus ? consensus.agreement.totalEngines : null,
+        effectiveIndependentEngines: isConsensus ? consensus.agreement.effectiveIndependentEngines : null,
+        dataProvider: sig.dataSource.provider,
+        mappedSymbol: sig.dataSource.mappedSymbol,
+        dataTimestamp: sig.dataSource.timestamp,
+        dataDelaySeconds: sig.dataSource.delaySeconds,
+        signalExpiration: sig.signalExpiration,
+        invalidationConditions: sig.signalInvalidation,
+        reasonSummary: sig.reasonForSignal,
+        structuredPayload: sig as unknown as Record<string, unknown>,
+        confidenceScore: sig.directionalProbability ?? null, // Never invented when uncalibrated
+        signalStrengthScore: sig.signalStrengthScore,
+        signalStatus: sig.signalState ?? (isWait ? 'WAITING FOR CONFIRMATION' : 'ENTER NOW'),
+        marketConditions: {
+          regime: sig.marketRegime,
+          detailedRegime: sig.detailedRegime ?? null,
+          session: sig.sessionContext?.activeSession ?? null,
+          liquidityExpectation: sig.sessionContext?.liquidityExpectation ?? null,
+          estimatedSpreadPips: sig.executionPlan?.estimatedSpreadPips ?? null,
+          dataDelaySeconds: sig.dataSource.delaySeconds,
+          mtfAligned: sig.multiTimeframeConfirmation.aligned,
+          htfTrend: sig.multiTimeframeConfirmation.htfTrend,
+        },
+        rejectionReason: noTradeReason,
+        executionPrice: !isWait ? sig.executionPlan?.executableBrokerEntry ?? sig.entryPrice : null,
+        closedAt: null,
+        outcome: isWait ? 'NO_TRADE' : 'OPEN',
+        isImmutable: true,
+      };
+    });
 
-    const inserted = await db.insert(signals).values(values).returning({ id: signals.id });
-    return inserted.map((r) => r.id);
+    const inserted = await db
+      .insert(signals)
+      .values(values)
+      .returning({ id: signals.id, engineId: signals.engineId });
+    return {
+      ids: inserted.map((r) => r.id),
+      consensusSignalId: inserted.find((r) => r.engineId === 'consensus')?.id ?? inserted[0]?.id ?? null,
+      duplicateSkipped: false,
+    };
   } catch (err) {
     console.error('saveImmutableSignalBatch failed:', err);
     throw new Error('Could not persist immutable signal batch.', { cause: err });
@@ -123,30 +183,75 @@ export async function saveImmutableSignalBatch(params: {
 
 export async function listSignals(filters: {
   symbol?: string;
+  timeframe?: string;
   engineId?: string;
+  strategyId?: string;
   direction?: string;
   outcome?: string;
+  dateFrom?: string;
+  dateTo?: string;
+  excludeNoTrade?: boolean;
+  onlyNoTrade?: boolean;
   limit?: number;
 }) {
   if (!isDatabaseConfigured()) return [];
   try {
     const conds = [];
     if (filters.symbol) conds.push(eq(signals.symbol, filters.symbol.toUpperCase()));
+    if (filters.timeframe) conds.push(eq(signals.timeframe, filters.timeframe.toLowerCase()));
     if (filters.engineId) conds.push(eq(signals.engineId, filters.engineId));
+    if (filters.strategyId) conds.push(eq(signals.strategyId, filters.strategyId));
     if (filters.direction) conds.push(eq(signals.direction, filters.direction.toUpperCase()));
     if (filters.outcome) conds.push(eq(signals.outcome, filters.outcome.toUpperCase()));
+    if (filters.onlyNoTrade) conds.push(eq(signals.outcome, 'NO_TRADE'));
+    else if (filters.excludeNoTrade) conds.push(ne(signals.outcome, 'NO_TRADE'));
+    if (filters.dateFrom) {
+      const df = new Date(filters.dateFrom);
+      if (!Number.isNaN(df.getTime())) conds.push(gte(signals.signalTimestamp, df));
+    }
+    if (filters.dateTo) {
+      const dt = new Date(filters.dateTo);
+      if (!Number.isNaN(dt.getTime())) conds.push(lte(signals.signalTimestamp, dt));
+    }
 
     const q = db
       .select()
       .from(signals)
       .where(conds.length ? and(...conds) : undefined)
       .orderBy(desc(signals.createdAt))
-      .limit(Math.min(200, Math.max(1, filters.limit ?? 80)));
+      .limit(Math.min(500, Math.max(1, filters.limit ?? 80)));
 
     return await q;
   } catch (err) {
     console.error('listSignals failed:', err);
     throw new Error('Failed to load signal history.', { cause: err });
+  }
+}
+
+// Updates forward execution/outcome metadata ONLY (never modifies original signal entry, SL, TP, direction, or timestamp).
+export async function updateSignalPaperMeta(
+  signalId: number,
+  patch: {
+    outcome?: string;
+    signalStatus?: string;
+    rejectionReason?: string | null;
+    executionPrice?: number | null;
+    closedAt?: Date | null;
+    lastEvaluatedPrice?: number | null;
+    lastEvaluatedAt?: Date | null;
+  }
+) {
+  if (!isDatabaseConfigured()) return null;
+  try {
+    const [updated] = await db
+      .update(signals)
+      .set(patch)
+      .where(eq(signals.id, signalId))
+      .returning();
+    return updated ?? null;
+  } catch (err) {
+    console.error('updateSignalPaperMeta failed:', err);
+    return null;
   }
 }
 
@@ -604,6 +709,9 @@ export async function computePerformanceSummary() {
       openSignals: 0,
       tpHits: 0,
       slHits: 0,
+      ambiguousHits: 0,
+      expiredCount: 0,
+      rejectedCount: 0,
       winRateVerified: null,
       avgMfeR: null,
       avgMaeR: null,
@@ -627,11 +735,14 @@ export async function computePerformanceSummary() {
     const actionable = allSignals.filter((s) => s.direction !== 'WAIT');
     const waitCount = allSignals.length - actionable.length;
     const closed = actionable.filter((s) =>
-      ['TP1_HIT', 'TP2_HIT', 'TP3_HIT', 'SL_HIT'].includes(s.outcome)
+      ['TP1_HIT', 'TP2_HIT', 'TP3_HIT', 'SL_HIT', 'AMBIGUOUS'].includes(s.outcome)
     );
     const open = actionable.filter((s) => s.outcome === 'OPEN');
     const tpHits = closed.filter((s) => s.outcome.startsWith('TP')).length;
     const slHits = closed.filter((s) => s.outcome === 'SL_HIT').length;
+    const ambiguousHits = closed.filter((s) => s.outcome === 'AMBIGUOUS').length;
+    const expiredCount = allSignals.filter((s) => s.outcome === 'EXPIRED' || s.outcome === 'INVALIDATED').length;
+    const rejectedCount = allSignals.filter((s) => s.outcome === 'REJECTED').length;
     const withExcursion = actionable.filter((s) => s.mfeR !== null && s.maeR !== null);
 
     type Bucket = {
@@ -645,6 +756,7 @@ export async function computePerformanceSummary() {
       open: number;
       tpHits: number;
       slHits: number;
+      ambiguousHits: number;
       mfeSum: number;
       maeSum: number;
       excCount: number;
@@ -662,6 +774,7 @@ export async function computePerformanceSummary() {
         open: 0,
         tpHits: 0,
         slHits: 0,
+        ambiguousHits: 0,
         mfeSum: 0,
         maeSum: 0,
         excCount: 0,
@@ -676,6 +789,7 @@ export async function computePerformanceSummary() {
         if (s.outcome === 'OPEN') cur.open++;
         if (s.outcome.startsWith('TP')) cur.tpHits++;
         if (s.outcome === 'SL_HIT') cur.slHits++;
+        if (s.outcome === 'AMBIGUOUS') cur.ambiguousHits++;
         if (s.mfeR !== null && s.maeR !== null) {
           cur.mfeSum += s.mfeR;
           cur.maeSum += s.maeR;
@@ -686,7 +800,7 @@ export async function computePerformanceSummary() {
     };
 
     const finalize = (b: Bucket) => {
-      const closedN = b.tpHits + b.slHits;
+      const closedN = b.tpHits + b.slHits + b.ambiguousHits;
       return {
         key: b.key,
         label: b.label,
@@ -698,6 +812,7 @@ export async function computePerformanceSummary() {
         open: b.open,
         tpHits: b.tpHits,
         slHits: b.slHits,
+        ambiguousHits: b.ambiguousHits,
         winRateVerified: closedN > 0 ? Number(((b.tpHits / closedN) * 100).toFixed(1)) : null,
         avgMfeR: b.excCount > 0 ? Number((b.mfeSum / b.excCount).toFixed(2)) : null,
         avgMaeR: b.excCount > 0 ? Number((b.maeSum / b.excCount).toFixed(2)) : null,
@@ -733,6 +848,9 @@ export async function computePerformanceSummary() {
       openSignals: open.length,
       tpHits,
       slHits,
+      ambiguousHits,
+      expiredCount,
+      rejectedCount,
       winRateVerified: closed.length > 0 ? Number(((tpHits / closed.length) * 100).toFixed(1)) : null,
       avgMfeR: withExcursion.length
         ? Number((withExcursion.reduce((a, s) => a + (s.mfeR ?? 0), 0) / withExcursion.length).toFixed(2))

@@ -165,7 +165,7 @@ export async function runHistoricalBacktest(params: BacktestParams): Promise<Bac
 
   const warmup = 55;
   const maxIdx = candles.length - 3;
-  // Adaptive step so Python batch computation finishes fast (<3s) while remaining granular
+  // Adaptive step so in-process batch computation finishes fast (<1s) while remaining granular
   const span = maxIdx - warmup;
   const step = span > 260 ? 2 : 1;
   const evalIndices: number[] = [];
@@ -173,7 +173,7 @@ export async function runHistoricalBacktest(params: BacktestParams): Promise<Bac
     evalIndices.push(i);
   }
 
-  // Strictly causal non-lookahead batch snapshot generation in Python 3.11
+  // Strictly causal non-lookahead batch snapshot generation in-process
   // Each snapshot[idx] is computed ONLY from candles[0..idx].
   const snapshots = await computeBatchSnapshots(candles, evalIndices);
 

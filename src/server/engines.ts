@@ -9,6 +9,7 @@ import type {
   EngineId,
   MarketDataMeta,
   QuantSnapshot,
+  SignalLifecycleState,
   SignalType,
   StructuredSignal,
   Timeframe,
@@ -1585,9 +1586,122 @@ function enrichSignalDecisionAndQuality(
       ? `Spread ~${estSpreadPips} pips · Delay ${meta.dataDelaySeconds}s · Volatility ${snap.volatility.state}.`
       : `Est. cost drag ${costDragPctOfRisk.toFixed(1)}% of stop · Net TP1 R:R ${netRiskToRewardTp1 ?? 'N/A'}:1 · Vol ${snap.volatility.state}.`;
 
+  // 6. Lifecycle State & Live-Market Revalidation (7 explicit states; stale/invalidated/chased setups blocked)
+  const priceNow = snap.lastClose;
+  let finalSig: StructuredSignal = { ...sig };
+  let signalState: SignalLifecycleState = 'WAITING FOR CONFIRMATION';
+
+  const isStaleFeed =
+    meta.freshnessStatus === 'STALE' ||
+    meta.freshnessStatus === 'UNAVAILABLE' ||
+    (consensusMeta ? !consensusMeta.fresh : false);
+
+  if (finalSig.executionStatus === 'ERROR' || meta.freshnessStatus === 'UNAVAILABLE' || meta.connectionStatus === 'DISCONNECTED') {
+    signalState = 'DATA UNAVAILABLE';
+    tradeDecision = 'NO TRADE';
+    finalSig = {
+      ...finalSig,
+      direction: 'WAIT',
+      signalType: 'NONE',
+      entryPrice: null,
+      entryZone: null,
+      stopLoss: null,
+      takeProfit1: null,
+      takeProfit2: null,
+      takeProfit3: null,
+      riskToReward: null,
+    };
+    noTradeReason = 'Market data feed is unavailable or disconnected; signal withheld for safety.';
+    whySelected = noTradeReason;
+  } else if (finalSig.direction !== 'WAIT' && isStaleFeed) {
+    signalState = 'SIGNAL EXPIRED';
+    tradeDecision = 'NO TRADE';
+    const ageMin = Math.round((meta.dataAgeSeconds ?? 0) / 60);
+    noTradeReason = `Revalidation blocked actionable ${finalSig.direction} signal: market data is stale/closed (${ageMin}m old, ${meta.freshnessStatus}). Wait for fresh live candles.`;
+    whySelected = noTradeReason;
+    finalSig = {
+      ...finalSig,
+      direction: 'WAIT',
+      signalType: 'NONE',
+      entryPrice: null,
+      entryZone: null,
+      stopLoss: null,
+      takeProfit1: null,
+      takeProfit2: null,
+      takeProfit3: null,
+      riskToReward: null,
+      reasonForSignal: noTradeReason,
+    };
+  } else if (
+    finalSig.direction !== 'WAIT' &&
+    finalSig.stopLoss !== null &&
+    ((finalSig.direction === 'BUY' && priceNow <= finalSig.stopLoss) ||
+      (finalSig.direction === 'SELL' && priceNow >= finalSig.stopLoss) ||
+      failedBo)
+  ) {
+    signalState = 'SIGNAL INVALIDATED';
+    tradeDecision = 'NO TRADE';
+    noTradeReason = `Setup invalidated by current market price (${roundPx(priceNow, symbol)}) breaching stop/breakout structure. Signal downgraded to NO TRADE.`;
+    whySelected = noTradeReason;
+    finalSig = {
+      ...finalSig,
+      direction: 'WAIT',
+      signalType: 'NONE',
+      entryPrice: null,
+      entryZone: null,
+      stopLoss: null,
+      takeProfit1: null,
+      takeProfit2: null,
+      takeProfit3: null,
+      riskToReward: null,
+      reasonForSignal: noTradeReason,
+    };
+  } else if (
+    finalSig.direction !== 'WAIT' &&
+    finalSig.signalType === 'MARKET ENTRY' &&
+    finalSig.entryPrice !== null &&
+    finalSig.takeProfit1 !== null &&
+    ((finalSig.direction === 'BUY' &&
+      priceNow > finalSig.entryPrice + (finalSig.takeProfit1 - finalSig.entryPrice) * 0.65) ||
+      (finalSig.direction === 'SELL' &&
+        priceNow < finalSig.entryPrice - (finalSig.entryPrice - finalSig.takeProfit1) * 0.65))
+  ) {
+    signalState = 'ENTRY MISSED';
+    tradeDecision = 'NO TRADE';
+    noTradeReason = `Price (${roundPx(priceNow, symbol)}) has already expanded >65% toward TP1 (${finalSig.takeProfit1}); chasing ruins R:R. Wait for next retest.`;
+    whySelected = noTradeReason;
+    finalSig = {
+      ...finalSig,
+      direction: 'WAIT',
+      signalType: 'NONE',
+      entryPrice: null,
+      entryZone: null,
+      stopLoss: null,
+      takeProfit1: null,
+      takeProfit2: null,
+      takeProfit3: null,
+      riskToReward: null,
+      reasonForSignal: noTradeReason,
+    };
+  } else if (tradeDecision === 'BUY NOW' || tradeDecision === 'SELL NOW') {
+    signalState = 'ENTER NOW';
+  } else if (tradeDecision === 'BUY ON RETEST' || tradeDecision === 'SELL ON RETEST') {
+    signalState = 'ENTRY READY';
+  } else if (isStaleFeed) {
+    signalState = 'SIGNAL EXPIRED';
+    tradeDecision = 'NO TRADE';
+    const ageMin = Math.round((meta.dataAgeSeconds ?? 0) / 60);
+    noTradeReason = `Market data is stale or closed (${ageMin}m old, ${meta.freshnessStatus}); signal expired until fresh live feed resumes.`;
+    whySelected = noTradeReason;
+    requiredConfirmation = null;
+  } else {
+    signalState = 'WAITING FOR CONFIRMATION';
+  }
+
   return {
-    ...sig,
+    ...finalSig,
     tradeDecision,
+    signalState,
     decisionRationale: {
       whySelected,
       retestZoneNote,
@@ -1599,15 +1713,15 @@ function enrichSignalDecisionAndQuality(
     publicMethodologyDisclosure,
     detailedRegime: snap.detailedRegime,
     executionPlan: {
-      theoreticalChartEntry: sig.entryPrice,
+      theoreticalChartEntry: finalSig.entryPrice,
       estimatedSpreadPrice: estSpreadPrice,
       estimatedSpreadPips: estSpreadPips,
       estimatedSlippagePrice: estSlippagePrice,
       estimatedSlippagePips: estSlippagePips,
-      executableBrokerEntry,
-      effectiveRiskAfterCosts,
-      netRiskToRewardTp1,
-      netRiskToRewardTp2,
+      executableBrokerEntry: finalSig.direction === 'WAIT' ? null : executableBrokerEntry,
+      effectiveRiskAfterCosts: finalSig.direction === 'WAIT' ? null : effectiveRiskAfterCosts,
+      netRiskToRewardTp1: finalSig.direction === 'WAIT' ? null : netRiskToRewardTp1,
+      netRiskToRewardTp2: finalSig.direction === 'WAIT' ? null : netRiskToRewardTp2,
       quoteCurrency,
       executionConditionsNote,
     },
@@ -1633,16 +1747,26 @@ function enrichSignalDecisionAndQuality(
         detail: execDetail,
       },
       historicalProbability: {
-        value: sig.directionalProbability,
-        calibrated: sig.probabilityCalibration.calibrated,
-        sampleSize: sig.probabilityCalibration.sampleSize,
-        detail: sig.probabilityCalibration.note,
+        value: finalSig.directionalProbability,
+        calibrated: finalSig.probabilityCalibration.calibrated,
+        sampleSize: finalSig.probabilityCalibration.sampleSize,
+        detail: finalSig.probabilityCalibration.note,
       },
     },
   };
 }
 
+function assertValidEngineContext(ctx: EngineContext): void {
+  if (!ctx?.snap || !ctx?.meta) {
+    throw new Error('Missing quantitative snapshot or market metadata.');
+  }
+  if (!Number.isFinite(ctx.snap.lastClose) || ctx.snap.lastClose <= 0 || ctx.snap.candleCount < 30) {
+    throw new Error(`Invalid or insufficient market snapshot (${ctx.snap.candleCount ?? 0} bars; min 30 required).`);
+  }
+}
+
 export function runSingleEngine(engineId: EngineId, ctx: EngineContext): StructuredSignal {
+  assertValidEngineContext(ctx);
   let raw: StructuredSignal;
   switch (engineId) {
     case 'minute_fx':
@@ -1664,20 +1788,81 @@ export function runSingleEngine(engineId: EngineId, ctx: EngineContext): Structu
       raw = runTradeEyesEngine(ctx);
       break;
   }
-  return enrichSignalDecisionAndQuality(raw, ctx);
+  const enriched = enrichSignalDecisionAndQuality(raw, ctx);
+  return { ...enriched, executionStatus: 'OK' };
+}
+
+function buildFailedEngineSignal(engineId: EngineId, ctx: EngineContext, reason: string): StructuredSignal {
+  const cat = ENGINE_CATALOG.find((c) => c.id === engineId);
+  const price = Number.isFinite(ctx.snap?.lastClose) ? ctx.snap.lastClose : 0;
+  return {
+    engineId,
+    engineName: cat?.name ?? engineId,
+    methodology: cat?.methodology ?? 'Independent analytical engine',
+    asset: ctx.symbol,
+    direction: 'WAIT',
+    tradeDecision: 'NO TRADE',
+    signalType: 'NONE',
+    timeframe: ctx.timeframe,
+    timeframeLabel: TIMEFRAME_MAP[ctx.timeframe]?.label ?? ctx.timeframe,
+    currentMarketPrice: roundPx(price, ctx.symbol),
+    entryPrice: null,
+    entryZone: null,
+    stopLoss: null,
+    takeProfit1: null,
+    takeProfit2: null,
+    takeProfit3: null,
+    riskToReward: null,
+    directionalProbability: null,
+    probabilityCalibration: {
+      calibrated: false,
+      sampleSize: 0,
+      brierScore: null,
+      method: 'Execution error',
+      note: `Engine blocked due to execution error: ${reason}`,
+    },
+    signalStrengthScore: 0,
+    marketStructure: 'UNAVAILABLE',
+    liquidityAnalysis: 'UNAVAILABLE',
+    momentum: 'UNAVAILABLE',
+    multiTimeframeConfirmation: {
+      higherTimeframe: ctx.htfTimeframe,
+      htfTrend: 'UNAVAILABLE',
+      aligned: false,
+      summary: 'Engine did not complete evaluation.',
+    },
+    signalInvalidation: `Engine error: ${reason}`,
+    dataSource: buildDataSource(ctx.meta),
+    signalExpiration: expirationText(ctx.timeframe, ctx.now ?? new Date()),
+    reasonForSignal: `Engine reported execution failure (${reason}); excluded from consensus.`,
+    marketRegime: ctx.snap?.regime ?? 'TRANSITIONAL_CHOP',
+    signalState: 'DATA UNAVAILABLE',
+    executionStatus: 'ERROR',
+    executionError: reason,
+  };
 }
 
 // ENGINE 7: TRADEMASTER CONSENSUS ENGINE (Correlation-adjusted meta-intelligence)
 export function runConsensusEngine(ctx: EngineContext, precomputedEngines?: StructuredSignal[]): ConsensusAnalysis {
+  assertValidEngineContext(ctx);
   const now = ctx.now ?? new Date();
-  const engines = precomputedEngines ?? ENGINE_IDS.map((id) => runSingleEngine(id, ctx));
+  const engines: StructuredSignal[] = precomputedEngines
+    ? precomputedEngines.map((e) => ({ ...e, executionStatus: e.executionStatus ?? 'OK' }))
+    : ENGINE_IDS.map((id) => {
+        try {
+          return runSingleEngine(id, ctx);
+        } catch (err) {
+          return buildFailedEngineSignal(id, ctx, (err as Error).message);
+        }
+      });
+  const healthyEngines = engines.filter((e) => e.executionStatus !== 'ERROR');
   const { symbol, timeframe, snap, meta } = ctx;
   const price = snap.lastClose;
   const atr = snap.atr14 ?? price * 0.002;
 
-  const buyEngines = engines.filter((e) => e.direction === 'BUY');
-  const sellEngines = engines.filter((e) => e.direction === 'SELL');
-  const waitEngines = engines.filter((e) => e.direction === 'WAIT');
+  const buyEngines = healthyEngines.filter((e) => e.direction === 'BUY');
+  const sellEngines = healthyEngines.filter((e) => e.direction === 'SELL');
+  const waitEngines = healthyEngines.filter((e) => e.direction === 'WAIT');
 
   // Dynamic weights incorporating verified OOS performance when available (never fabricated!)
   const weights: number[] = ENGINE_CATALOG.map((cat) => {
@@ -1709,12 +1894,14 @@ export function runConsensusEngine(ctx: EngineContext, precomputedEngines?: Stru
   const buyEffN = computeEffectiveN(buyEngines.map((e) => e.engineId as EngineId));
   const sellEffN = computeEffectiveN(sellEngines.map((e) => e.engineId as EngineId));
 
-  // Weighted continuous consensus score (-100 to +100)
+  // Weighted continuous consensus score (-100 to +100) across healthy engines only
   let totalW = 0;
   let weightedScoreSum = 0;
   for (let i = 0; i < engines.length; i++) {
-    totalW += weights[i];
-    weightedScoreSum += engines[i].signalStrengthScore * weights[i];
+    if (engines[i].executionStatus === 'ERROR') continue;
+    const w = weights[i] ?? 1;
+    totalW += w;
+    weightedScoreSum += engines[i].signalStrengthScore * w;
   }
   const netScore = Math.round(weightedScoreSum / Math.max(totalW, 1e-9));
 
@@ -1749,7 +1936,10 @@ export function runConsensusEngine(ctx: EngineContext, precomputedEngines?: Stru
   let verdict: ConsensusVerdict = 'WAIT';
   let finalDir: Direction = 'WAIT';
 
-  if (buyEngines.length > 0 && sellEngines.length > 0 && Math.abs(buyEngines.length - sellEngines.length) <= 1) {
+  if (healthyEngines.length < 3) {
+    verdict = 'WAIT';
+    finalDir = 'WAIT';
+  } else if (buyEngines.length > 0 && sellEngines.length > 0 && Math.abs(buyEngines.length - sellEngines.length) <= 1) {
     verdict = 'NEUTRAL';
     finalDir = 'WAIT';
   } else if (dominantDir === 'BUY') {
@@ -1904,15 +2094,22 @@ export function runConsensusEngine(ctx: EngineContext, precomputedEngines?: Stru
   const enrichedConsensusSignal = enrichSignalDecisionAndQuality(consensusSignal, ctx, {
     buyCount: buyEngines.length,
     sellCount: sellEngines.length,
-    total: engines.length,
+    total: healthyEngines.length,
     effN: domEffN,
     verdict,
     fresh,
   });
+  enrichedConsensusSignal.executionStatus = healthyEngines.length >= 3 ? 'OK' : 'ERROR';
+  if (healthyEngines.length < 3) {
+    enrichedConsensusSignal.executionError = `Only ${healthyEngines.length}/6 engines completed cleanly; consensus blocked.`;
+    enrichedConsensusSignal.signalState = 'DATA UNAVAILABLE';
+  }
+  const effectiveVerdict: ConsensusVerdict =
+    enrichedConsensusSignal.direction === 'WAIT' && finalDir !== 'WAIT' ? 'WAIT' : verdict;
 
   return {
     batchId,
-    verdict,
+    verdict: effectiveVerdict,
     signal: enrichedConsensusSignal,
     engines,
     agreement: {

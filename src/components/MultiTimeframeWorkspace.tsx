@@ -218,12 +218,12 @@ export function MultiTimeframeWorkspace({
       {loading && !analysis && (
         <div className="bg-[#11161F] border border-[#212A38] rounded-lg p-12 text-center text-xs text-[#7A889B] flex items-center justify-center gap-2">
           <Loader2 className="w-4 h-4 animate-spin text-[#D4A843]" />
-          Fetching live OHLC bars across selected timeframes and computing Python 3.11 indicators...
+          Fetching live OHLC bars across selected timeframes and computing quantitative indicators...
         </div>
       )}
 
       {analysis && (
-        <>
+        <div key="mtf-analysis" className="space-y-6">
           {/* KPI Strip */}
           <div className="bg-[#11161F] border border-[#212A38] rounded-lg grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 divide-x divide-y lg:divide-y-0 divide-[#1C2432]">
             <div className="px-4 py-3.5">
@@ -398,7 +398,7 @@ export function MultiTimeframeWorkspace({
               </div>
             )}
           </div>
-        </>
+        </div>
       )}
     </div>
   );

@@ -1,132 +1,75 @@
-import { spawn } from 'node:child_process';
-import path from 'node:path';
 import type { Candle, QuantSnapshot } from '../shared/types.ts';
-
-const QUANT_DIR = path.resolve(process.cwd(), 'quant_engine');
-const QUANT_CLI = path.resolve(QUANT_DIR, 'cli.py');
-
-function runPythonJson<T>(payload: Record<string, unknown>, timeoutMs = 15000): Promise<T> {
-  return new Promise((resolve, reject) => {
-    const child = spawn('python3', [QUANT_CLI], {
-      cwd: QUANT_DIR,
-      shell: false,
-      stdio: ['pipe', 'pipe', 'pipe'],
-    });
-
-    let stdout = '';
-    let stderr = '';
-    let settled = false;
-
-    const timer = setTimeout(() => {
-      if (!settled) {
-        settled = true;
-        child.kill('SIGKILL');
-        reject(new Error(`Python quantitative service timed out after ${timeoutMs}ms.`));
-      }
-    }, timeoutMs);
-
-    child.stdout.on('data', (chunk: Buffer) => {
-      stdout += chunk.toString('utf8');
-    });
-
-    child.stderr.on('data', (chunk: Buffer) => {
-      stderr += chunk.toString('utf8');
-    });
-
-    child.on('error', (err) => {
-      clearTimeout(timer);
-      if (!settled) {
-        settled = true;
-        reject(new Error(`Failed to invoke python3 quantitative service: ${err.message}`));
-      }
-    });
-
-    child.on('close', (code) => {
-      clearTimeout(timer);
-      if (settled) return;
-      settled = true;
-      if (code !== 0) {
-        reject(new Error(`Python quantitative service exited (${code}): ${stderr.slice(0, 400)}`));
-        return;
-      }
-      try {
-        resolve(JSON.parse(stdout) as T);
-      } catch (err) {
-        reject(new Error(`Invalid JSON from Python quantitative service: ${(err as Error).message}`));
-      }
-    });
-
-    child.stdin.write(JSON.stringify(payload));
-    child.stdin.end();
-  });
-}
+import { computeBatchSnapshots as computeBatchSnapshotsSync, computeSnapshot } from './quantIndicators.ts';
+import { runAllQuantTests } from './quantIndicators.test.ts';
 
 export async function computeQuantSnapshot(
   candles: Candle[],
   includeSeries = true
 ): Promise<QuantSnapshot> {
-  if (candles.length < 30) {
-    throw new Error(`Insufficient candles (${candles.length}); at least 30 required for calculation.`);
+  if (!Array.isArray(candles) || candles.length < 30) {
+    throw new Error(
+      `Insufficient candles (${Array.isArray(candles) ? candles.length : 0}); at least 30 required for calculation.`
+    );
   }
-  return runPythonJson<QuantSnapshot>({
-    command: 'snapshot',
-    candles,
-    includeSeries,
-  });
+  return computeSnapshot(candles, includeSeries);
 }
 
 export async function computeBatchSnapshots(
   candles: Candle[],
   indices: number[]
 ): Promise<Record<string, QuantSnapshot>> {
-  return runPythonJson<Record<string, QuantSnapshot>>(
-    {
-      command: 'batch_snapshots',
-      candles,
-      indices,
-    },
-    30000
-  );
+  return computeBatchSnapshotsSync(candles, indices);
 }
 
-export function runQuantUnitTests(): Promise<{
+export async function runQuantUnitTests(): Promise<{
   passed: boolean;
   totalTests: number;
   durationSec: number | null;
   output: string;
 }> {
-  return new Promise((resolve) => {
-    const child = spawn('python3', ['-m', 'unittest', 'discover', '-s', QUANT_DIR, '-v'], {
-      cwd: process.cwd(),
-      shell: false,
-      stdio: ['ignore', 'pipe', 'pipe'],
-    });
+  return runAllQuantTests();
+}
 
-    let combined = '';
-    const timer = setTimeout(() => {
-      child.kill('SIGKILL');
-      resolve({ passed: false, totalTests: 0, durationSec: null, output: 'Unit test run timed out.' });
-    }, 15000);
-
-    child.stdout.on('data', (d: Buffer) => {
-      combined += d.toString('utf8');
+export function checkQuantEngineHealth(): {
+  operational: boolean;
+  runtime: string;
+  latencyMs: number;
+  checkedAt: string;
+  error?: string;
+} {
+  const start = Date.now();
+  try {
+    const sampleBars: Candle[] = Array.from({ length: 45 }, (_, i) => {
+      const p = 2600 + i * 0.5 + Math.sin(i * 0.35) * 1.8;
+      return {
+        time: 1700000000 + i * 900,
+        open: p,
+        high: p + 1.5,
+        low: p - 1.5,
+        close: p + 0.2,
+        volume: 100 + i,
+      };
     });
-    child.stderr.on('data', (d: Buffer) => {
-      combined += d.toString('utf8');
-    });
-    child.on('close', (code) => {
-      clearTimeout(timer);
-      const match = combined.match(/Ran (\d+) tests? in ([0-9.]+)s/);
-      resolve({
-        passed: code === 0,
-        totalTests: match ? Number(match[1]) : 0,
-        durationSec: match ? Number(match[2]) : null,
-        output: combined.trim(),
-      });
-    });
-    child.on('error', (err) => {
-      clearTimeout(timer);
-      resolve({ passed: false, totalTests: 0, durationSec: null, output: err.message });
-    });
-  });
+    const snap = computeSnapshot(sampleBars, false);
+    const ok =
+      snap.engineRuntime === 'typescript-native' &&
+      snap.rsi14 !== null &&
+      snap.atr14 !== null &&
+      snap.adx14.adx !== null;
+    return {
+      operational: ok,
+      runtime: 'typescript-native (in-process Node.js)',
+      latencyMs: Date.now() - start,
+      checkedAt: new Date().toISOString(),
+      ...(ok ? {} : { error: 'Self-check snapshot produced missing core indicators.' }),
+    };
+  } catch (err) {
+    return {
+      operational: false,
+      runtime: 'typescript-native (in-process Node.js)',
+      latencyMs: Date.now() - start,
+      checkedAt: new Date().toISOString(),
+      error: (err as Error).message,
+    };
+  }
 }

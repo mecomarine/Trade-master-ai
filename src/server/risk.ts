@@ -89,8 +89,8 @@ export function calculateRisk(input: RiskCalculationInput): RiskCalculationOutpu
   if (errors.length === 0 && stopDistancePips > 0 && pipValuePerLot > 0) {
     recommendedLots = riskAmountUsd / (stopDistancePips * pipValuePerLot);
   }
-  // Round down to 0.01 lot granularity so actual risk never exceeds target risk
-  recommendedLots = Math.max(0, Math.floor(recommendedLots * 100) / 100);
+  // Round down to 0.01 lot granularity (with 1e-9 float epsilon) so actual risk never exceeds target risk
+  recommendedLots = Math.max(0, Math.floor(recommendedLots * 100 + 1e-9) / 100);
   const recommendedUnits = recommendedLots * spec.contractSize;
 
   // Approximate notional USD value

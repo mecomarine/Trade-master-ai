@@ -552,7 +552,7 @@ export function StrategyKnowledgeWorkspace({
                   Interactive Operational Validation (Lessons 12–15): {activeCurriculum.name}
                 </h3>
                 <p className="text-xs text-[#8B98AB] mt-0.5">
-                  Run real Python 3.11 automated unit tests (Lesson 12) or strictly causal Out-of-Sample walk-forward testing (Lesson 13 → immutably recorded in PostgreSQL for Lessons 14–15)
+                  Run real automated quantitative unit tests (Lesson 12) or strictly causal Out-of-Sample walk-forward testing (Lesson 13 → immutably recorded in PostgreSQL for Lessons 14–15)
                 </p>
               </div>
               <button
@@ -562,7 +562,7 @@ export function StrategyKnowledgeWorkspace({
                 className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium bg-[#18202D] hover:bg-[#222E40] text-[#E6ECF5] border border-[#2D3A4F] rounded cursor-pointer whitespace-nowrap"
               >
                 {runningUnitTests ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Terminal className="w-3.5 h-3.5" />}
-                Run Lesson 12 Unit Tests (20)
+                Run Lesson 12 Unit Tests (23)
               </button>
             </div>
 
@@ -606,15 +606,15 @@ export function StrategyKnowledgeWorkspace({
               <div className="bg-[#090C11] border border-[#232F42] rounded p-3 space-y-2">
                 <div className="flex items-center gap-2 text-xs font-semibold">
                   {unitTestOutput.passed ? (
-                    <>
+                    <span key="ut-pass" className="inline-flex items-center gap-2">
                       <CheckCircle2 className="w-4 h-4 text-[#10B981]" />
                       <span className="text-[#10B981]">Automated Quant Unit Tests PASSED</span>
-                    </>
+                    </span>
                   ) : (
-                    <>
+                    <span key="ut-fail" className="inline-flex items-center gap-2">
                       <AlertTriangle className="w-4 h-4 text-[#EF4444]" />
                       <span className="text-[#EF4444]">Unit Test Failure Detected</span>
-                    </>
+                    </span>
                   )}
                 </div>
                 <pre className="text-[11px] num text-[#94A3B8] max-h-44 overflow-auto whitespace-pre-wrap">

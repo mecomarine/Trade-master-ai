@@ -1,8 +1,8 @@
 export const DOCUMENTATION_SECTIONS = {
   architecture: [
     {
-      title: '1. Quantitative Core (Python 3.11)',
-      body: 'Every technical indicator (EMA, SMA, Wilder RSI, MACD, Wilder ATR, Wilder ADX, Bollinger Bands, Stochastic, session VWAP, Fibonacci, Floor Pivots, fractal non-repainting swings, S/R clustering, candlestick & chart patterns, Donchian breakouts, BOS/CHoCH, Order Blocks, FVGs, liquidity sweeps) executes inside quant_engine/indicators.py via safe stdin/stdout IPC. Language models never compute or replace indicator math. A standalone FastAPI wrapper (quant_engine/fastapi_app.py) is also included for independent microservice deployment.',
+      title: '1. Quantitative Core (In-Process TypeScript Engine)',
+      body: 'Every technical indicator (EMA, SMA, Wilder RSI, MACD, Wilder ATR, Wilder ADX, Bollinger Bands, Stochastic, session VWAP, Fibonacci, Floor Pivots, fractal non-repainting swings, S/R clustering, candlestick & chart patterns, Donchian breakouts, BOS/CHoCH, Order Blocks, FVGs, liquidity sweeps) executes natively in-process inside src/server/quantIndicators.ts (ported faithfully with 100% mathematical parity from quant_engine/indicators.py) so Node.js deployments never depend on spawning python3. Language models never compute or replace indicator math.',
     },
     {
       title: '2. Seven Independent Analytical Engines',
@@ -38,12 +38,11 @@ audit_logs            (id, user_uid, user_email, action, resource, status, detai
     'Provision PostgreSQL (Cloud SQL Developer Edition in AI Studio) and verify SQL_HOST, SQL_USER, SQL_PASSWORD, SQL_DB_NAME runtime variables.',
     'Configure GEMINI_API_KEY in Settings > Secrets. Optionally add TWELVEDATA_API_KEY (spot XAU/USD upgrade), TELEGRAM_BOT_TOKEN + TELEGRAM_CHAT_ID, RESEND_API_KEY, and ADMIN_EMAILS.',
     'Push relational schema via Drizzle Kit (src/db/drizzle.config.ts) and confirm all 10 tables in information_schema.columns.',
-    'Run the Python quantitative test suite: npm run test:quant (python3 -m unittest discover -s quant_engine -v).',
+    'Run the TypeScript quantitative test suite: npm run test:quant (tsx src/server/quantIndicators.test.ts).',
     'Build the frontend bundle (npm run build) and verify TypeScript compilation (npm run lint). Start the server via npm start (Express + static dist on port 3000).',
-    'Optional standalone Python microservice: install fastapi & uvicorn and launch uvicorn quant_engine.fastapi_app:app --port 8000.',
   ],
   roadmap: [
-    { phase: 'Stage 1 — Core Quantitative & Multi-Engine Foundation (Completed)', items: ['Python 3.11 textbook indicator service + 15 unit tests', '6 independent analytical engines + correlation-adjusted Consensus (N_eff)', 'Live public OHLC feeds (Yahoo, Coinbase, Binance, Kraken, ECB) + Twelve Data connector', 'Cloud SQL PostgreSQL immutable signal ledger + Firebase Google Auth + RBAC'] },
+    { phase: 'Stage 1 — Core Quantitative & Multi-Engine Foundation (Completed)', items: ['In-process TypeScript quantitative indicator service + 23 automated unit tests', '6 independent analytical engines + correlation-adjusted Consensus (N_eff)', 'Live public OHLC feeds (Yahoo, Coinbase, Binance, Kraken, ECB) + Twelve Data connector', 'Cloud SQL PostgreSQL immutable signal ledger + Firebase Google Auth + RBAC'] },
     { phase: 'Stage 2 — Vision Pipeline, Walk-Forward Backtesting & Risk Desk (Completed)', items: ['11-step Gemini Vision chart screenshot analysis with magic-byte upload validation', 'Trade Eyes normalized SVG bounding-box overlays & live price delta drift warning', 'Zero-lookahead historical backtesting with spread, commission, slippage & 3-fold walk-forward', 'Position sizing, dynamic FX pip conversion, drawdown & correlation warnings'] },
     { phase: 'Stage 3 — Extended Institutional Feeds & Calibration (Planned)', items: ['WebSocket tick-level streaming for broker-specific spot XAUUSD bid/ask spreads', 'Real-time macroeconomic calendar wire (CPI, NFP, FOMC high-impact auto-blackout)', 'Platt / Isotonic probability calibration across ≥200 rolling OOS trades per engine', 'Multi-year tick backtest store with survivorship-adjusted equity basket testing'] },
     { phase: 'Stage 4 — Paper-Trading Execution Bridge (Planned)', items: ['Broker paper-trading ledger simulator with partial TP scaling and trailing stops', 'Automated scheduled cron evaluation of all open immutable signals', 'Independent third-party audit report export (CSV / signed JSON ledger)'] },
@@ -88,7 +87,7 @@ audit_logs            (id, user_uid, user_email, action, resource, status, detai
       limits: [
         'Role-based team access (Admin / Analyst / Viewer)',
         'Full security audit logs & immutable export API',
-        'Standalone FastAPI Python quantitative worker',
+        'In-process Node.js quantitative worker with sub-millisecond indicator evaluation',
         'Custom correlation matrix & engine weight governance',
         'Zero exchange withdrawal permissions enforced',
         'Priority data provider health SLA monitoring',

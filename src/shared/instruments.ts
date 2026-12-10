@@ -523,7 +523,14 @@ const DYNAMIC_INSTRUMENT_MAP = new Map<string, InstrumentSpec>();
 
 export function registerDynamicInstrument(spec: InstrumentSpec): void {
   const key = spec.symbol.toUpperCase();
-  if (!INSTRUMENT_MAP[key]) {
+  if (INSTRUMENT_MAP[key]) return;
+  const existing = DYNAMIC_INSTRUMENT_MAP.get(key);
+  if (existing) {
+    DYNAMIC_INSTRUMENT_MAP.set(key, {
+      ...existing,
+      mappings: { ...existing.mappings, ...spec.mappings },
+    });
+  } else {
     DYNAMIC_INSTRUMENT_MAP.set(key, spec);
   }
 }

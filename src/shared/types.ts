@@ -19,6 +19,53 @@ export type SignalType =
   | 'SELL ON RETEST'
   | 'NONE';
 
+export type SignalLifecycleState =
+  | 'WAITING FOR CONFIRMATION'
+  | 'ENTRY READY'
+  | 'ENTER NOW'
+  | 'ENTRY MISSED'
+  | 'SIGNAL EXPIRED'
+  | 'SIGNAL INVALIDATED'
+  | 'DATA UNAVAILABLE';
+
+export type EngineResearchLabel =
+  | 'BULLISH BIAS — NOT AN ENTRY'
+  | 'BEARISH BIAS — NOT AN ENTRY'
+  | 'NEUTRAL — NOT AN ENTRY'
+  | 'WAIT — NOT AN ENTRY';
+
+export type ReasonCode =
+  | 'RETEST_NOT_CONFIRMED'
+  | 'CONFIRMATION_NOT_CONFIRMED'
+  | 'DATA_STALE'
+  | 'INSUFFICIENT_AGREEMENT'
+  | 'HTF_CONFLICT'
+  | 'BREAKOUT_NO_RETEST';
+
+export function engineDirectionToResearchLabel(dir: string): EngineResearchLabel {
+  if (dir === 'BUY' || dir === 'BULLISH') return 'BULLISH BIAS — NOT AN ENTRY';
+  if (dir === 'SELL' || dir === 'BEARISH') return 'BEARISH BIAS — NOT AN ENTRY';
+  if (dir === 'WAIT') return 'WAIT — NOT AN ENTRY';
+  return 'NEUTRAL — NOT AN ENTRY';
+}
+
+export function consensusAllowsAction(
+  verdict: string,
+  agreement: number,
+  total: number,
+  retestConfirmed: boolean,
+  candleCloseConfirmed: boolean,
+  dataFresh: boolean,
+  historySufficient: boolean,
+  noHtfConflict: boolean
+): boolean {
+  if (!dataFresh || !historySufficient || !noHtfConflict) return false;
+  if (agreement < Math.ceil(total * 0.67) || agreement < 4) return false;
+  if (!retestConfirmed || !candleCloseConfirmed) return false;
+  if (verdict === 'NO TRADE' || verdict === 'NEUTRAL' || verdict === 'WAIT' || verdict.startsWith('WAIT ')) return false;
+  return true;
+}
+
 export type ConsensusVerdict =
   | 'STRONG BUY BIAS'
   | 'BUY'
@@ -143,9 +190,17 @@ export interface MarketDataMeta {
   exchangeName: string;
   timezone: string;
   currency: string;
+  bid: number | null;
+  ask: number | null;
+  spread: number | null;
   fetchedAt: string;
+  providerTimestamp: string;
+  localTimestamp: string;
   lastCandleTime: string;
   dataDelaySeconds: number;
+  dataAgeSeconds: number;
+  connectionStatus: 'CONNECTED' | 'DELAYED' | 'DISCONNECTED';
+  freshnessStatus: 'FRESH' | 'DELAYED' | 'STALE' | 'UNAVAILABLE';
   isProxy: boolean;
   pricingDisclaimer: string;
   candleCount: number;
@@ -210,7 +265,7 @@ export interface LiquidityPool {
 }
 
 export interface QuantSnapshot {
-  engineRuntime: 'python-3.11' | 'typescript-fallback';
+  engineRuntime: 'typescript-native' | 'python-3.11' | 'typescript-fallback';
   candleCount: number;
   lastClose: number;
   lastTime: number;
@@ -538,6 +593,9 @@ export interface StructuredSignal {
     displacement?: string;
   };
   keyChecklist?: Array<{ label: string; value: string; status: 'bullish' | 'bearish' | 'neutral' | 'warning' }>;
+  signalState?: SignalLifecycleState;
+  executionStatus?: 'OK' | 'ERROR';
+  executionError?: string;
 }
 
 export interface MultiTimeframeRow {
@@ -623,6 +681,16 @@ export interface ConsensusAnalysis {
   };
   historicalWeightingNote: string;
   savedSignalIds?: number[];
+  duplicateSkipped?: boolean;
+  riskGuardrailBlocked?: boolean;
+  riskGuardrailReason?: string;
+  paperExecution?: {
+    executed: boolean;
+    reason: string;
+    tradeId: number | null;
+    duplicatePrevented: boolean;
+    executionMode: 'PAPER_SIMULATION_ONLY';
+  };
 }
 
 export interface VisionOverlayBox {
@@ -698,7 +766,211 @@ export interface VisionPipelineResult {
     takeProfitText: string;
     caveat: string;
   };
+  screenshotAssessment: {
+    verdict: 'BUY' | 'SELL' | 'NO TRADE';
+    instrumentDetected: string | null;
+    timeframeDetected: string | null;
+    marketStructure: string;
+    trendDirection: 'BULLISH' | 'BEARISH' | 'SIDEWAYS' | 'UNCLEAR';
+    supportResistanceLevels: string[];
+    breakoutsAndRetests: string;
+    priceRejection: string;
+    observedChartFacts: string[];
+    aiInterpretations: string[];
+    entryZone: string | null;
+    stopLoss: string | null;
+    takeProfitLevels: string[];
+    riskToRewardEstimate: string | null;
+    confirmationConditions: string[];
+    reasonsToAvoid: string[];
+    visualConfidence: 'HIGH' | 'MEDIUM' | 'LOW' | 'INSUFFICIENT';
+    visualConfidenceReason: string;
+    historicalChartNotice: string;
+  };
   engineResults: StructuredSignal[];
   consensus: ConsensusAnalysis | null;
   aiSynthesis: string;
+}
+
+export type PaperPositionSizingMode = 'risk_percent' | 'fixed_lot' | 'fixed_usd';
+
+export type PaperTradeStatus =
+  | 'OPEN'
+  | 'CLOSED_WIN'
+  | 'CLOSED_LOSS'
+  | 'CLOSED_AMBIGUOUS'
+  | 'CLOSED_MANUAL'
+  | 'EXPIRED'
+  | 'REJECTED';
+
+export type PaperTradeOutcome =
+  | 'OPEN'
+  | 'TP_HIT'
+  | 'SL_HIT'
+  | 'AMBIGUOUS'
+  | 'EXPIRED'
+  | 'INVALIDATED'
+  | 'REJECTED'
+  | 'MANUAL_CLOSE';
+
+export interface PaperEngineConfigDTO {
+  id: number;
+  enabled: boolean;
+  pausedByUser: boolean;
+  virtualStartingCapital: number;
+  positionSizingMode: PaperPositionSizingMode;
+  riskPerTradePct: number;
+  fixedLotSize: number;
+  fixedUsdRisk: number;
+  maxSimultaneousTrades: number;
+  supportedInstruments: string[];
+  monitoredTimeframes: Timeframe[];
+  lastTickAt: string | null;
+  lastFeedStatus: 'CONNECTED' | 'DEGRADED' | 'DISCONNECTED' | 'IDLE';
+  lastFeedError: string | null;
+  updatedByEmail: string | null;
+  updatedAt: string;
+  executionMode: 'PAPER_SIMULATION_ONLY';
+}
+
+export interface PaperTradeDTO {
+  id: number;
+  signalId: number | null;
+  batchId: string;
+  dedupKey: string;
+  symbol: string;
+  timeframe: string;
+  engineId: string;
+  strategyId: string;
+  strategyName: string;
+  direction: 'BUY' | 'SELL';
+  tradeDecision: string;
+  status: PaperTradeStatus;
+  outcome: PaperTradeOutcome;
+  requestedEntryPrice: number;
+  entryPrice: number;
+  stopLoss: number;
+  takeProfit: number;
+  takeProfit2: number | null;
+  takeProfit3: number | null;
+  currentPrice: number;
+  exitPrice: number | null;
+  lotSize: number;
+  units: number;
+  riskAmountUsd: number;
+  spreadPipsApplied: number;
+  slippagePipsApplied: number;
+  unrealizedPnlUsd: number;
+  realizedPnlUsd: number | null;
+  realizedR: number | null;
+  plannedRiskToReward: number | null;
+  realizedRiskToReward: number | null;
+  highestPriceSeen: number;
+  lowestPriceSeen: number;
+  mfeUsd: number;
+  maeUsd: number;
+  ambiguousReason: string | null;
+  gapOrSlippageNote: string | null;
+  marketConditions: Record<string, unknown>;
+  dataProvider: string;
+  mappedSymbol: string;
+  signalTimestamp: string;
+  openedAt: string;
+  lastPriceUpdatedAt: string;
+  closedAt: string | null;
+  durationSeconds: number | null;
+  executionMode: 'PAPER_SIMULATION_ONLY';
+}
+
+export interface PaperEngineLogDTO {
+  id: number;
+  level: 'INFO' | 'WARN' | 'ERROR';
+  eventType: string;
+  symbol: string | null;
+  timeframe: string | null;
+  tradeId: number | null;
+  signalId: number | null;
+  message: string;
+  details: Record<string, unknown>;
+  createdAt: string;
+}
+
+export interface PaperAccuracyBreakdownRow {
+  key: string;
+  label: string;
+  completedTrades: number;
+  wins: number;
+  losses: number;
+  ambiguous: number;
+  openTrades: number;
+  rejected: number;
+  winRate: number | null;
+  lossRate: number | null;
+  profitFactor: number | null;
+  netPnlUsd: number;
+  grossProfitUsd: number;
+  grossLossUsd: number;
+  avgWinUsd: number | null;
+  avgLossUsd: number | null;
+  avgRewardToRisk: number | null;
+  expectancyR: number | null;
+  sufficientSample: boolean;
+}
+
+export interface PaperStrategyComparison {
+  minSampleRequired: number;
+  sufficientStrategiesCount: number;
+  hasSufficientComparison: boolean;
+  strongestStrategy: {
+    strategyId: string;
+    strategyName: string;
+    completedTrades: number;
+    winRate: number | null;
+    profitFactor: number | null;
+    netPnlUsd: number;
+    expectancyR: number | null;
+  } | null;
+  weakestStrategy: {
+    strategyId: string;
+    strategyName: string;
+    completedTrades: number;
+    winRate: number | null;
+    profitFactor: number | null;
+    netPnlUsd: number;
+    expectancyR: number | null;
+  } | null;
+  insufficiencyNote: string | null;
+  strategies: PaperAccuracyBreakdownRow[];
+}
+
+export interface PaperAccuracyAnalyticsDTO {
+  executionMode: 'PAPER_SIMULATION_ONLY';
+  startingCapitalUsd: number;
+  virtualEquityUsd: number;
+  totalTradesRecorded: number;
+  completedTrades: number;
+  wins: number;
+  losses: number;
+  ambiguousCount: number;
+  openTrades: number;
+  rejectedTrades: number;
+  expiredSignals: number;
+  noTradeSignals: number;
+  winRate: number | null;
+  lossRate: number | null;
+  profitFactor: number | null;
+  netSimulatedPnlUsd: number;
+  unrealizedPnlUsd: number;
+  grossProfitUsd: number;
+  grossLossUsd: number;
+  avgWinUsd: number | null;
+  avgLossUsd: number | null;
+  avgRewardToRisk: number | null;
+  expectancyUsd: number | null;
+  expectancyR: number | null;
+  byInstrument: PaperAccuracyBreakdownRow[];
+  byTimeframe: PaperAccuracyBreakdownRow[];
+  byStrategy: PaperAccuracyBreakdownRow[];
+  byEngine: PaperAccuracyBreakdownRow[];
+  strategyComparison: PaperStrategyComparison;
 }

@@ -320,7 +320,7 @@ export function MarketsWatchlistView({
           </div>
 
           {basis && basis.quotes.length > 0 ? (
-            <>
+            <div key="basis-loaded" className="space-y-3">
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs num">
                 {basis.quotes.map((q) => (
                   <div
@@ -360,10 +360,12 @@ export function MarketsWatchlistView({
                 </div>
               </div>
               <p className="text-[11px] text-[#7A889B]">{basis.note}</p>
-            </>
+            </div>
           ) : (
-            <div className="text-xs text-[#64748B]">
-              {basisLoading ? 'Fetching live exchange tickers...' : 'Basis tickers temporarily unavailable.'}
+            <div key="basis-empty" className="text-xs text-[#64748B]">
+              <span>
+                {basisLoading ? 'Fetching live exchange tickers...' : 'Basis tickers temporarily unavailable.'}
+              </span>
             </div>
           )}
         </div>
@@ -403,7 +405,7 @@ export function MarketsWatchlistView({
         </div>
 
         {mode === 'catalogue' && (
-          <>
+          <div key="catalogue-filters" className="flex flex-wrap items-center gap-2.5">
             <select
               value={subClass}
               onChange={(e) => setSubClass(e.target.value)}
@@ -447,7 +449,7 @@ export function MarketsWatchlistView({
               <option value="TRY">TRY</option>
               <option value="MXN">MXN</option>
             </select>
-          </>
+          </div>
         )}
 
         {mode === 'quotes' && (
@@ -523,10 +525,10 @@ export function MarketsWatchlistView({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#1A2230]">
-                  {catItems.map((item) => {
+                  {catItems.map((item, idx) => {
                     const isPinned = pinned.has(item.symbol);
                     return (
-                      <tr key={`${item.symbol}-${item.quoteCurrency}`} className="hover:bg-[#151B26]">
+                      <tr key={`${item.symbol}-${item.quoteCurrency}-${item.providerId}-${idx}`} className="hover:bg-[#151B26]">
                         <td className="px-2.5 py-2.5 text-center">
                           <button
                             type="button"
@@ -651,14 +653,15 @@ export function MarketsWatchlistView({
                       </td>
                       <td className="px-3 py-2.5 text-[11px] text-[#8B98AB] whitespace-nowrap">
                         {q.available ? (
-                          <>
-                            <span className="text-[#CBD5E1]">{q.provider}</span> ·{' '}
+                          <span key="prov-avail">
+                            <span className="text-[#CBD5E1]">{q.provider}</span>
+                            <span>{' · '}</span>
                             <span className="num">{q.mappedSymbol}</span>
                             {q.isProxy && <span className="text-[#D97706]"> · Proxy</span>}
-                            {q.dataDelaySeconds ? ` · ~${Math.round(q.dataDelaySeconds / 60)}m` : ''}
-                          </>
+                            {q.dataDelaySeconds ? <span>{` · ~${Math.round(q.dataDelaySeconds / 60)}m`}</span> : null}
+                          </span>
                         ) : (
-                          <span className="text-[#FCA5A5]">Data unavailable</span>
+                          <span key="prov-unavail" className="text-[#FCA5A5]">Data unavailable</span>
                         )}
                       </td>
                       <td className="px-3 py-2.5 text-right whitespace-nowrap">

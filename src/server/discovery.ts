@@ -449,6 +449,7 @@ export async function discoverAllInstruments(forceRefresh = false): Promise<Disc
         registerDynamicInstrument(s);
         bySymbol.set(s.symbol, specToDiscovered(s, pid));
       } else if (m && existing.providerId !== pid && !existing.alternateProviders.some((a) => a.providerId === pid)) {
+        registerDynamicInstrument(s);
         existing.alternateProviders.push({
           providerId: pid,
           providerSymbol: m.providerSymbol,

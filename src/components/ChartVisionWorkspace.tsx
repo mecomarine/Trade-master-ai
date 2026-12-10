@@ -1,7 +1,14 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { AlertTriangle, CheckCircle2, Eye, EyeOff, Loader2, Upload } from 'lucide-react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { AlertTriangle, CheckCircle2, ClipboardPaste, Eye, EyeOff, Loader2, RotateCcw, Upload } from 'lucide-react';
 import { formatPrice, TIMEFRAMES } from '../shared/instruments.ts';
-import type { EngineId, StructuredSignal, Timeframe, VisionOverlayBox, VisionPipelineResult } from '../shared/types.ts';
+import {
+  engineDirectionToResearchLabel,
+  type EngineId,
+  type StructuredSignal,
+  type Timeframe,
+  type VisionOverlayBox,
+  type VisionPipelineResult,
+} from '../shared/types.ts';
 import { useAuth } from '../lib/authContext.tsx';
 import { InstrumentPicker } from './InstrumentPicker.tsx';
 import { directionTone, SignalCard } from './SignalCard.tsx';
@@ -87,10 +94,18 @@ export function ChartVisionWorkspace({ initialTarget = 'all_six', onSendToRiskDe
     };
   }, [previewUrl]);
 
-  const handleFilePick = (picked: File | null) => {
+  const handleFilePick = useCallback((picked: File | null) => {
     if (!picked) return;
-    if (!['image/png', 'image/jpeg', 'image/webp'].includes(picked.type)) {
-      setError('Unsupported file format. Please upload a PNG, JPEG, or WebP screenshot.');
+    const mime = picked.type.toLowerCase();
+    const ext = picked.name.toLowerCase().split('.').pop() ?? '';
+    const allowedMimes = ['image/png', 'image/jpeg', 'image/jpg', 'image/webp'];
+    const allowedExts = ['png', 'jpg', 'jpeg', 'webp'];
+    if (!allowedMimes.includes(mime) && !allowedExts.includes(ext)) {
+      setError('Unsupported image format. Please upload or paste a PNG, JPG, JPEG, or WebP screenshot.');
+      return;
+    }
+    if (picked.size === 0) {
+      setError('Uploaded screenshot is empty (0 bytes). Please select a valid image file.');
       return;
     }
     if (picked.size > 8 * 1024 * 1024) {
@@ -99,15 +114,66 @@ export function ChartVisionWorkspace({ initialTarget = 'all_six', onSendToRiskDe
     }
     setError(null);
     setFile(picked);
-    if (previewUrl) URL.revokeObjectURL(previewUrl);
-    setPreviewUrl(URL.createObjectURL(picked));
+    setPreviewUrl((prev) => {
+      if (prev) URL.revokeObjectURL(prev);
+      return URL.createObjectURL(picked);
+    });
     setResult(null);
+  }, []);
+
+  useEffect(() => {
+    const onPaste = (e: ClipboardEvent) => {
+      const items = e.clipboardData?.items;
+      if (!items) return;
+      for (const item of Array.from(items)) {
+        if (item.type.startsWith('image/')) {
+          const blob = item.getAsFile();
+          if (blob) {
+            e.preventDefault();
+            const ext = item.type.includes('webp') ? 'webp' : item.type.includes('jpeg') || item.type.includes('jpg') ? 'jpg' : 'png';
+            const pastedFile = new File([blob], `pasted-chart-${Date.now()}.${ext}`, {
+              type: item.type === 'image/jpg' ? 'image/jpeg' : item.type,
+            });
+            handleFilePick(pastedFile);
+            break;
+          }
+        }
+      }
+    };
+    window.addEventListener('paste', onPaste);
+    return () => window.removeEventListener('paste', onPaste);
+  }, [handleFilePick]);
+
+  const handlePasteButton = async () => {
+    setError(null);
+    if (!navigator.clipboard?.read) {
+      setError('Direct clipboard button access is unavailable in this browser context. Press Ctrl+V / Cmd+V anywhere on this page to paste your copied chart screenshot.');
+      return;
+    }
+    try {
+      const clipItems = await navigator.clipboard.read();
+      for (const item of clipItems) {
+        const imgType = item.types.find((t) => ['image/png', 'image/jpeg', 'image/jpg', 'image/webp'].includes(t.toLowerCase()));
+        if (imgType) {
+          const blob = await item.getType(imgType);
+          const ext = imgType.includes('webp') ? 'webp' : imgType.includes('jpeg') || imgType.includes('jpg') ? 'jpg' : 'png';
+          const pastedFile = new File([blob], `clipboard-chart-${Date.now()}.${ext}`, {
+            type: imgType.toLowerCase() === 'image/jpg' ? 'image/jpeg' : imgType,
+          });
+          handleFilePick(pastedFile);
+          return;
+        }
+      }
+      setError('No PNG, JPEG, or WebP image found on your clipboard. Copy a chart screenshot first, or press Ctrl+V / Cmd+V.');
+    } catch {
+      setError('Clipboard read permission blocked by browser. Press Ctrl+V / Cmd+V directly on this page to paste a screenshot.');
+    }
   };
 
   const handleAnalyze = async (e?: React.FormEvent) => {
     e?.preventDefault();
     if (!file) {
-      setError('Upload a TradingView, MetaTrader, or brokerage chart screenshot first.');
+      setError('Upload or paste a TradingView, MetaTrader, or brokerage chart screenshot first.');
       return;
     }
     setRunning(true);
@@ -122,9 +188,20 @@ export function ChartVisionWorkspace({ initialTarget = 'all_six', onSendToRiskDe
       if (notes.trim()) fd.append('notes', notes.trim());
 
       const res = await authFetch('/api/vision/analyze', { method: 'POST', body: fd });
-      const data = await res.json();
-      if (!res.ok) {
-        setError(data.error || 'Vision analysis failed.');
+      const rawText = await res.text();
+      let data: (VisionPipelineResult & { error?: string }) | { error?: string } | null = null;
+      try {
+        data = rawText ? JSON.parse(rawText) : null;
+      } catch {
+        data = null;
+      }
+      if (!res.ok || !data || !('steps' in data)) {
+        const msg =
+          data?.error ||
+          (res.status === 413
+            ? 'Screenshot exceeds the 8 MB upload limit.'
+            : `Chart screenshot analysis failed (HTTP ${res.status}). Please retry.`);
+        setError(msg);
         return;
       }
       const vr = data as VisionPipelineResult;
@@ -168,7 +245,7 @@ export function ChartVisionWorkspace({ initialTarget = 'all_six', onSendToRiskDe
           <input
             ref={fileInputRef}
             type="file"
-            accept="image/png,image/jpeg,image/webp"
+            accept="image/png,image/jpeg,image/jpg,image/webp"
             className="hidden"
             onChange={(e) => handleFilePick(e.target.files?.[0] ?? null)}
           />
@@ -232,6 +309,14 @@ export function ChartVisionWorkspace({ initialTarget = 'all_six', onSendToRiskDe
                   )}
                   <button
                     type="button"
+                    onClick={() => void handlePasteButton()}
+                    className="inline-flex items-center gap-1 text-[#CBD5E1] hover:text-white underline cursor-pointer"
+                  >
+                    <ClipboardPaste className="w-3.5 h-3.5" />
+                    Paste
+                  </button>
+                  <button
+                    type="button"
                     onClick={() => fileInputRef.current?.click()}
                     className="text-[#CBD5E1] hover:text-white underline cursor-pointer"
                   >
@@ -245,19 +330,29 @@ export function ChartVisionWorkspace({ initialTarget = 'all_six', onSendToRiskDe
               <Upload className="w-8 h-8 text-[#7A889B] mx-auto" />
               <div>
                 <p className="text-sm font-medium text-[#E6ECF5]">
-                  Drop chart screenshot here or browse
+                  Drop chart screenshot, paste (Ctrl+V), or browse
                 </p>
                 <p className="text-xs text-[#7A889B] mt-1">
-                  PNG, JPEG, or WebP up to 8 MB · Include symbol header, timeframe & right price axis for best accuracy
+                  PNG, JPG, JPEG, or WebP up to 8 MB · Include symbol header, timeframe &amp; right price axis for best accuracy
                 </p>
               </div>
-              <button
-                type="button"
-                onClick={() => fileInputRef.current?.click()}
-                className="px-4 py-2 text-xs font-medium bg-[#18202D] hover:bg-[#212C3E] text-[#F1F5F9] border border-[#2C374B] rounded transition-colors cursor-pointer"
-              >
-                Select Screenshot
-              </button>
+              <div className="flex flex-wrap items-center justify-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  className="px-4 py-2 text-xs font-medium bg-[#18202D] hover:bg-[#212C3E] text-[#F1F5F9] border border-[#2C374B] rounded transition-colors cursor-pointer"
+                >
+                  Select Screenshot
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handlePasteButton()}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium bg-[#111927] hover:bg-[#1B2536] text-[#D4A843] border border-[#2C374B] rounded transition-colors cursor-pointer"
+                >
+                  <ClipboardPaste className="w-3.5 h-3.5" />
+                  Paste Clipboard
+                </button>
+              </div>
             </div>
           )}
         </div>
@@ -361,9 +456,21 @@ export function ChartVisionWorkspace({ initialTarget = 'all_six', onSendToRiskDe
           </div>
 
           {error && (
-            <div className="p-3 rounded border border-[#EF4444]/40 bg-[#EF4444]/10 text-xs text-[#FCA5A5] flex items-start gap-2">
-              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
-              <span>{error}</span>
+            <div className="p-3 rounded border border-[#EF4444]/40 bg-[#EF4444]/10 text-xs text-[#FCA5A5] flex items-start justify-between gap-3">
+              <div className="flex items-start gap-2">
+                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                <span>{error}</span>
+              </div>
+              {file && !running && (
+                <button
+                  type="button"
+                  onClick={() => void handleAnalyze()}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-[#27161A] hover:bg-[#3A1E24] border border-[#EF4444]/40 text-[#FECACA] whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <RotateCcw className="w-3 h-3" />
+                  Retry
+                </button>
+              )}
             </div>
           )}
 
@@ -373,14 +480,14 @@ export function ChartVisionWorkspace({ initialTarget = 'all_six', onSendToRiskDe
             className="w-full py-2.5 px-4 bg-[#D4A843] hover:bg-[#E1B95A] disabled:opacity-45 text-[#0A0D12] font-semibold text-xs rounded transition-colors flex items-center justify-center gap-2 cursor-pointer"
           >
             {running ? (
-              <>
+              <span key="vision-running" className="inline-flex items-center gap-2">
                 <Loader2 className="w-4 h-4 animate-spin" />
-                Running 11-Step Vision & Live Cross-Check...
-              </>
+                <span>Running 11-Step Vision &amp; Live Cross-Check...</span>
+              </span>
             ) : targetMode === 'all_six' ? (
-              'Analyze Across All 6 Engines + Consensus'
+              <span key="vision-all-six">Analyze Across All 6 Engines + Consensus</span>
             ) : (
-              `Run ${ENGINE_OPTIONS.find((e) => e.id === targetEngine)?.label}`
+              <span key="vision-single">{`Run ${ENGINE_OPTIONS.find((e) => e.id === targetEngine)?.label}`}</span>
             )}
           </button>
         </div>
@@ -402,6 +509,108 @@ export function ChartVisionWorkspace({ initialTarget = 'all_six', onSendToRiskDe
           {result.liveComparison.staleWarning && (
             <div className="p-4 bg-[#1E1416] border border-[#EF4444]/40 rounded-lg text-xs text-[#FCA5A5]">
               <span className="font-semibold">Price Drift Warning:</span> {result.liveComparison.staleWarning}
+            </div>
+          )}
+
+          {result.screenshotAssessment && (
+            <div className="bg-[#11161F] border border-[#212A38] rounded-lg overflow-hidden">
+              <div className="px-5 py-3.5 border-b border-[#1E2736] flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <div className="flex items-center gap-2.5">
+                    <h3 className="text-sm font-semibold text-[#F1F5F9]">Screenshot Visual Assessment</h3>
+                    <span className={`num text-xs font-bold ${directionTone(result.screenshotAssessment.verdict)}`}>
+                      {result.screenshotAssessment.verdict}
+                    </span>
+                  </div>
+                  <p className="text-xs text-[#8B98AB] mt-0.5">
+                    Instrument: {result.screenshotAssessment.instrumentDetected ?? 'Unidentified'} · TF:{' '}
+                    {result.screenshotAssessment.timeframeDetected ?? 'Unclear'} · Trend:{' '}
+                    {result.screenshotAssessment.trendDirection} · Visual Confidence:{' '}
+                    <span className="num text-[#E6ECF5]">{result.screenshotAssessment.visualConfidence}</span>
+                  </p>
+                </div>
+                {result.screenshotAssessment.riskToRewardEstimate && (
+                  <span className="num text-xs font-semibold text-[#D4A843]">
+                    Est. R:R {result.screenshotAssessment.riskToRewardEstimate}
+                  </span>
+                )}
+              </div>
+
+              <div className="px-5 py-2.5 border-b border-[#1E2736] bg-[#141922] text-[11px] text-[#94A3B8]">
+                {result.screenshotAssessment.historicalChartNotice}
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-3 divide-y md:divide-y-0 md:divide-x divide-[#1C2432] border-b border-[#1E2736] text-xs">
+                <div className="px-5 py-3">
+                  <div className="text-[11px] text-[#7A889B]">Market Structure &amp; S/R</div>
+                  <p className="text-[#CBD5E1] mt-1">{result.screenshotAssessment.marketStructure}</p>
+                  {result.screenshotAssessment.supportResistanceLevels.length > 0 && (
+                    <p className="text-[11px] num text-[#8B98AB] mt-1">
+                      Levels: {result.screenshotAssessment.supportResistanceLevels.join(' · ')}
+                    </p>
+                  )}
+                </div>
+                <div className="px-5 py-3">
+                  <div className="text-[11px] text-[#7A889B]">Breakouts, Retests &amp; Rejection</div>
+                  <p className="text-[#CBD5E1] mt-1">{result.screenshotAssessment.breakoutsAndRetests}</p>
+                  <p className="text-[11px] text-[#8B98AB] mt-1">{result.screenshotAssessment.priceRejection}</p>
+                </div>
+                <div className="px-5 py-3 num">
+                  <div className="text-[11px] font-sans text-[#7A889B]">Conditional Trade Levels</div>
+                  {result.screenshotAssessment.verdict === 'NO TRADE' ? (
+                    <p className="font-sans text-[#94A3B8] mt-1">
+                      Withheld — NO TRADE ({result.screenshotAssessment.visualConfidenceReason})
+                    </p>
+                  ) : (
+                    <div className="space-y-1 mt-1">
+                      <div className="text-[#D4A843]">Entry: {result.screenshotAssessment.entryZone ?? '—'}</div>
+                      <div className="text-[#EF4444]">SL: {result.screenshotAssessment.stopLoss ?? '—'}</div>
+                      <div className="text-[#10B981]">
+                        TPs: {result.screenshotAssessment.takeProfitLevels.join(' · ') || '—'}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 divide-y md:divide-y-0 md:divide-x divide-[#1C2432] text-xs">
+                <div className="px-5 py-3.5 space-y-1.5">
+                  <div className="font-semibold text-[#E6ECF5]">Observed Chart Facts (Direct Visual Evidence)</div>
+                  <ul className="list-disc pl-4 space-y-1 text-[#CBD5E1]">
+                    {result.screenshotAssessment.observedChartFacts.map((f, idx) => (
+                      <li key={idx}>{f}</li>
+                    ))}
+                  </ul>
+                  {result.screenshotAssessment.confirmationConditions.length > 0 && (
+                    <div className="pt-2">
+                      <div className="text-[11px] font-semibold text-[#D4A843]">Confirmation Required</div>
+                      <ul className="list-disc pl-4 space-y-0.5 text-[11px] text-[#94A3B8] mt-0.5">
+                        {result.screenshotAssessment.confirmationConditions.map((c, idx) => (
+                          <li key={idx}>{c}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+                </div>
+                <div className="px-5 py-3.5 space-y-1.5">
+                  <div className="font-semibold text-[#E6ECF5]">AI Interpretations &amp; Caution Flags</div>
+                  <ul className="list-disc pl-4 space-y-1 text-[#CBD5E1]">
+                    {result.screenshotAssessment.aiInterpretations.map((f, idx) => (
+                      <li key={idx}>{f}</li>
+                    ))}
+                  </ul>
+                  {result.screenshotAssessment.reasonsToAvoid.length > 0 && (
+                    <div className="pt-2">
+                      <div className="text-[11px] font-semibold text-[#FCA5A5]">Reasons to Avoid / Wait</div>
+                      <ul className="list-disc pl-4 space-y-0.5 text-[11px] text-[#FCA5A5]/90 mt-0.5">
+                        {result.screenshotAssessment.reasonsToAvoid.map((r, idx) => (
+                          <li key={idx}>{r}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+                </div>
+              </div>
             </div>
           )}
 
@@ -533,49 +742,58 @@ export function ChartVisionWorkspace({ initialTarget = 'all_six', onSendToRiskDe
                   </span>
                 )}
               </div>
+              <div className="px-5 py-2.5 border-b border-[#1E2736] bg-[#17140E] text-xs text-[#FDE68A]">
+                Individual engine opinions are research only. Follow only the central TradeMaster Consensus verdict.
+              </div>
               <div className="overflow-x-auto">
                 <table className="w-full text-xs">
                   <thead>
                     <tr className="text-[#7A889B] border-b border-[#1E2736]">
                       <th className="text-left px-4 py-2.5 font-medium">Engine</th>
-                      <th className="text-left px-4 py-2.5 font-medium">Direction</th>
+                      <th className="text-left px-4 py-2.5 font-medium">Research Bias</th>
                       <th className="text-right px-4 py-2.5 font-medium">Score</th>
-                      <th className="text-right px-4 py-2.5 font-medium">Entry</th>
-                      <th className="text-right px-4 py-2.5 font-medium">Stop Loss</th>
-                      <th className="text-right px-4 py-2.5 font-medium">TP1</th>
-                      <th className="text-right px-4 py-2.5 font-medium">TP2</th>
+                      <th className="text-right px-4 py-2.5 font-medium">Entry (hypothetical)</th>
+                      <th className="text-right px-4 py-2.5 font-medium">Stop Loss (hypothetical)</th>
+                      <th className="text-right px-4 py-2.5 font-medium">TP1 (hypothetical)</th>
+                      <th className="text-right px-4 py-2.5 font-medium">TP2 (hypothetical)</th>
                       <th className="text-right px-4 py-2.5 font-medium">Details</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[#1A2230]">
-                    {result.engineResults.map((sig) => (
-                      <tr key={sig.engineId} className="hover:bg-[#151B26]">
-                        <td className="px-4 py-2.5 text-[#E6ECF5] font-medium">{sig.engineName}</td>
-                        <td className={`px-4 py-2.5 num font-semibold ${directionTone(sig.tradeDecision ?? sig.direction)}`}>
-                          {sig.tradeDecision ?? sig.direction}
-                        </td>
-                        <td className="px-4 py-2.5 num text-right text-[#CBD5E1]">{sig.signalStrengthScore}</td>
-                        <td className="px-4 py-2.5 num text-right">{formatPrice(sig.entryPrice, sig.asset)}</td>
-                        <td className="px-4 py-2.5 num text-right text-[#EF4444]">
-                          {formatPrice(sig.stopLoss, sig.asset)}
-                        </td>
-                        <td className="px-4 py-2.5 num text-right text-[#10B981]">
-                          {formatPrice(sig.takeProfit1, sig.asset)}
-                        </td>
-                        <td className="px-4 py-2.5 num text-right text-[#10B981]">
-                          {formatPrice(sig.takeProfit2, sig.asset)}
-                        </td>
-                        <td className="px-4 py-2.5 text-right">
-                          <button
-                            type="button"
-                            onClick={() => setSelectedSideEngine(sig)}
-                            className="text-[#D4A843] hover:underline cursor-pointer"
-                          >
-                            View
-                          </button>
-                        </td>
-                      </tr>
-                    ))}
+                    {result.engineResults.map((sig) => {
+                      const researchLabel = engineDirectionToResearchLabel(sig.direction);
+                      const isWait = sig.direction === 'WAIT';
+                      return (
+                        <tr key={sig.engineId} className="hover:bg-[#151B26]">
+                          <td className="px-4 py-2.5 text-[#E6ECF5] font-medium">{sig.engineName}</td>
+                          <td className={`px-4 py-2.5 num font-semibold whitespace-nowrap ${directionTone(researchLabel)}`}>
+                            {researchLabel}
+                          </td>
+                          <td className="px-4 py-2.5 num text-right text-[#CBD5E1]">{sig.signalStrengthScore}</td>
+                          <td className="px-4 py-2.5 num text-right whitespace-nowrap">
+                            {isWait || sig.entryPrice === null ? '—' : `${formatPrice(sig.entryPrice, sig.asset)} (hypothetical)`}
+                          </td>
+                          <td className="px-4 py-2.5 num text-right text-[#EF4444] whitespace-nowrap">
+                            {isWait || sig.stopLoss === null ? '—' : `${formatPrice(sig.stopLoss, sig.asset)} (hypothetical)`}
+                          </td>
+                          <td className="px-4 py-2.5 num text-right text-[#10B981] whitespace-nowrap">
+                            {isWait || sig.takeProfit1 === null ? '—' : `${formatPrice(sig.takeProfit1, sig.asset)} (hypothetical)`}
+                          </td>
+                          <td className="px-4 py-2.5 num text-right text-[#10B981] whitespace-nowrap">
+                            {isWait || sig.takeProfit2 === null ? '—' : `${formatPrice(sig.takeProfit2, sig.asset)} (hypothetical)`}
+                          </td>
+                          <td className="px-4 py-2.5 text-right">
+                            <button
+                              type="button"
+                              onClick={() => setSelectedSideEngine(sig)}
+                              className="text-[#D4A843] hover:underline cursor-pointer"
+                            >
+                              View
+                            </button>
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>

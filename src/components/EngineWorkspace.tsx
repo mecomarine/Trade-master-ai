@@ -1,10 +1,11 @@
 import { formatPrice } from '../shared/instruments.ts';
-import type {
-  ConsensusAnalysis,
-  EngineId,
-  MarketDataResponse,
-  QuantSnapshot,
-  StructuredSignal,
+import {
+  engineDirectionToResearchLabel,
+  type ConsensusAnalysis,
+  type EngineId,
+  type MarketDataResponse,
+  type QuantSnapshot,
+  type StructuredSignal,
 } from '../shared/types.ts';
 import { CandlestickChart } from './CandlestickChart.tsx';
 import { directionTone, SignalCard } from './SignalCard.tsx';
@@ -83,8 +84,22 @@ export function EngineWorkspace({
             >
               <span>{t.short}</span>
               {sig && (
-                <span className={`num text-[11px] ${directionTone(sig.direction)}`}>
-                  {sig.direction}
+                <span
+                  className={`num text-[11px] ${
+                    sig.executionStatus === 'ERROR'
+                      ? 'text-[#EF4444]'
+                      : directionTone(t.id === 'consensus' ? sig.direction : engineDirectionToResearchLabel(sig.direction))
+                  }`}
+                >
+                  {sig.executionStatus === 'ERROR'
+                    ? 'ERR'
+                    : t.id === 'consensus'
+                    ? sig.direction
+                    : sig.direction === 'BUY'
+                    ? 'BULLISH'
+                    : sig.direction === 'SELL'
+                    ? 'BEARISH'
+                    : 'WAIT'}
                 </span>
               )}
             </button>
@@ -121,6 +136,13 @@ export function EngineWorkspace({
           )}
         </div>
       </div>
+
+      {/* Research-only banner for individual engines */}
+      {activeTab !== 'consensus' && (
+        <div className="px-4 py-3 rounded-lg border border-[#D4A843]/40 bg-[#17140E] text-xs text-[#FDE68A]">
+          Individual engine opinions are research only. Follow only the central TradeMaster Consensus verdict.
+        </div>
+      )}
 
       {/* Interactive price chart anchored to this engine's levels */}
       <div className="bg-[#11161F] border border-[#212A38] rounded-lg overflow-hidden">
@@ -235,63 +257,73 @@ export function EngineWorkspace({
           </div>
 
           {/* Side-by-side 6 Engine Vote Table */}
-          <div className="lg:col-span-2 bg-[#11161F] border border-[#212A38] rounded-lg overflow-hidden">
-            <div className="px-5 py-3.5 border-b border-[#1E2736]">
-              <h3 className="text-sm font-semibold text-[#F1F5F9]">All Six Engine Votes</h3>
+          <div className="lg:col-span-2 space-y-3">
+            <div className="px-4 py-3 rounded-lg border border-[#D4A843]/40 bg-[#17140E] text-xs text-[#FDE68A]">
+              Individual engine opinions are research only. Follow only the central TradeMaster Consensus verdict.
             </div>
-            <div className="overflow-x-auto">
-              <table className="w-full text-xs">
-                <thead>
-                  <tr className="text-[#7A889B] border-b border-[#1E2736]">
-                    <th className="text-left px-4 py-2.5 font-medium">Engine</th>
-                    <th className="text-left px-4 py-2.5 font-medium">Direction</th>
-                    <th className="text-left px-4 py-2.5 font-medium">Type</th>
-                    <th className="text-right px-4 py-2.5 font-medium">Score</th>
-                    <th className="text-right px-4 py-2.5 font-medium">Entry</th>
-                    <th className="text-right px-4 py-2.5 font-medium">Stop Loss</th>
-                    <th className="text-right px-4 py-2.5 font-medium">TP1</th>
-                    <th className="text-right px-4 py-2.5 font-medium">Cal. Prob</th>
-                    <th className="text-right px-4 py-2.5 font-medium">Action</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-[#1A2230]">
-                  {consensus.engines.map((e) => (
-                    <tr key={e.engineId} className="hover:bg-[#151B26] transition-colors">
-                      <td className="px-4 py-2.5 text-[#E6ECF5] font-medium whitespace-nowrap">
-                        {e.engineName}
-                      </td>
-                      <td className={`px-4 py-2.5 num font-semibold ${directionTone(e.direction)}`}>
-                        {e.direction}
-                      </td>
-                      <td className="px-4 py-2.5 num text-[#94A3B8] whitespace-nowrap">{e.signalType}</td>
-                      <td className="px-4 py-2.5 num text-right text-[#CBD5E1]">
-                        {e.signalStrengthScore > 0 ? `+${e.signalStrengthScore}` : e.signalStrengthScore}
-                      </td>
-                      <td className="px-4 py-2.5 num text-right text-[#E2E8F0]">
-                        {formatPrice(e.entryPrice, sym)}
-                      </td>
-                      <td className="px-4 py-2.5 num text-right text-[#EF4444]">
-                        {formatPrice(e.stopLoss, sym)}
-                      </td>
-                      <td className="px-4 py-2.5 num text-right text-[#10B981]">
-                        {formatPrice(e.takeProfit1, sym)}
-                      </td>
-                      <td className="px-4 py-2.5 num text-right text-[#94A3B8]">
-                        {e.directionalProbability !== null ? `${e.directionalProbability}%` : 'Uncal.'}
-                      </td>
-                      <td className="px-4 py-2.5 text-right">
-                        <button
-                          type="button"
-                          onClick={() => onSelectTab(e.engineId as EngineId)}
-                          className="text-xs text-[#D4A843] hover:underline whitespace-nowrap cursor-pointer"
-                        >
-                          Inspect
-                        </button>
-                      </td>
+            <div className="bg-[#11161F] border border-[#212A38] rounded-lg overflow-hidden">
+              <div className="px-5 py-3.5 border-b border-[#1E2736]">
+                <h3 className="text-sm font-semibold text-[#F1F5F9]">All Six Engine Votes (Research Only)</h3>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-xs">
+                  <thead>
+                    <tr className="text-[#7A889B] border-b border-[#1E2736]">
+                      <th className="text-left px-4 py-2.5 font-medium">Engine</th>
+                      <th className="text-left px-4 py-2.5 font-medium">Research Bias</th>
+                      <th className="text-right px-4 py-2.5 font-medium">Score</th>
+                      <th className="text-right px-4 py-2.5 font-medium">Entry (hypothetical)</th>
+                      <th className="text-right px-4 py-2.5 font-medium">Stop Loss (hypothetical)</th>
+                      <th className="text-right px-4 py-2.5 font-medium">TP1 (hypothetical)</th>
+                      <th className="text-right px-4 py-2.5 font-medium">Cal. Prob</th>
+                      <th className="text-right px-4 py-2.5 font-medium">Action</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
+                  </thead>
+                  <tbody className="divide-y divide-[#1A2230]">
+                    {consensus.engines.map((e) => {
+                      const researchLabel =
+                        e.direction === 'WAIT'
+                          ? 'WAIT — NOT AN ENTRY'
+                          : engineDirectionToResearchLabel(e.direction);
+                      const isWait = e.direction === 'WAIT';
+                      return (
+                        <tr key={e.engineId} className="hover:bg-[#151B26] transition-colors">
+                          <td className="px-4 py-2.5 text-[#E6ECF5] font-medium whitespace-nowrap">
+                            {e.engineName}
+                          </td>
+                          <td className={`px-4 py-2.5 num font-semibold whitespace-nowrap ${directionTone(researchLabel)}`}>
+                            {researchLabel}
+                          </td>
+                          <td className="px-4 py-2.5 num text-right text-[#CBD5E1]">
+                            {e.signalStrengthScore > 0 ? `+${e.signalStrengthScore}` : e.signalStrengthScore}
+                          </td>
+                          <td className="px-4 py-2.5 num text-right text-[#E2E8F0] whitespace-nowrap">
+                            {isWait || e.entryPrice === null ? '—' : `${formatPrice(e.entryPrice, sym)} (hypothetical)`}
+                          </td>
+                          <td className="px-4 py-2.5 num text-right text-[#EF4444] whitespace-nowrap">
+                            {isWait || e.stopLoss === null ? '—' : `${formatPrice(e.stopLoss, sym)} (hypothetical)`}
+                          </td>
+                          <td className="px-4 py-2.5 num text-right text-[#10B981] whitespace-nowrap">
+                            {isWait || e.takeProfit1 === null ? '—' : `${formatPrice(e.takeProfit1, sym)} (hypothetical)`}
+                          </td>
+                          <td className="px-4 py-2.5 num text-right text-[#94A3B8]">
+                            {e.directionalProbability !== null ? `${e.directionalProbability}%` : 'Uncal.'}
+                          </td>
+                          <td className="px-4 py-2.5 text-right">
+                            <button
+                              type="button"
+                              onClick={() => onSelectTab(e.engineId as EngineId)}
+                              className="text-xs text-[#D4A843] hover:underline whitespace-nowrap cursor-pointer"
+                            >
+                              Inspect
+                            </button>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
             </div>
           </div>
         </div>

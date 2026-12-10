@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
-import { Loader2, Lock, RefreshCw, X } from 'lucide-react';
+import { Download, Loader2, Lock, RefreshCw, X } from 'lucide-react';
 import { formatDisplayPair, formatPrice } from '../shared/instruments.ts';
 import type { StructuredSignal } from '../shared/types.ts';
 import { useAuth } from '../lib/authContext.tsx';
@@ -36,6 +36,10 @@ interface DbSignalRow {
   dataProvider: string;
   mappedSymbol: string;
   outcome: string;
+  signalStatus?: string;
+  confidenceScore?: number | null;
+  rejectionReason?: string | null;
+  executionPrice?: number | null;
   subsequentHigh: number | null;
   subsequentLow: number | null;
   mfeR: number | null;
@@ -49,6 +53,7 @@ interface DbSignalRow {
 function outcomeTone(outcome: string): string {
   if (outcome.startsWith('TP')) return 'text-[#10B981]';
   if (outcome === 'SL_HIT') return 'text-[#EF4444]';
+  if (outcome === 'AMBIGUOUS') return 'text-[#F59E0B]';
   if (outcome === 'OPEN') return 'text-[#D4A843]';
   return 'text-[#7A889B]';
 }
@@ -62,21 +67,33 @@ export function SignalHistoryView({
   const [rows, setRows] = useState<DbSignalRow[]>([]);
   const [loading, setLoading] = useState(true);
   const [symbolFilter, setSymbolFilter] = useState('ALL');
+  const [tfFilter, setTfFilter] = useState('ALL');
   const [engineFilter, setEngineFilter] = useState('ALL');
   const [dirFilter, setDirFilter] = useState('ALL');
+  const [outcomeFilter, setOutcomeFilter] = useState('ALL');
+  const [dateFrom, setDateFrom] = useState('');
+  const [dateTo, setDateTo] = useState('');
   const [evaluatingId, setEvaluatingId] = useState<number | null>(null);
   const [batchEvaluating, setBatchEvaluating] = useState(false);
   const [statusNote, setStatusNote] = useState<string | null>(null);
   const [selected, setSelected] = useState<DbSignalRow | null>(null);
 
+  const buildFilterQs = useCallback(() => {
+    const params = new URLSearchParams({ limit: '160' });
+    if (symbolFilter !== 'ALL') params.set('symbol', symbolFilter);
+    if (tfFilter !== 'ALL') params.set('timeframe', tfFilter);
+    if (engineFilter !== 'ALL') params.set('engineId', engineFilter);
+    if (dirFilter !== 'ALL') params.set('direction', dirFilter);
+    if (outcomeFilter !== 'ALL') params.set('outcome', outcomeFilter);
+    if (dateFrom) params.set('dateFrom', dateFrom);
+    if (dateTo) params.set('dateTo', dateTo);
+    return params.toString();
+  }, [symbolFilter, tfFilter, engineFilter, dirFilter, outcomeFilter, dateFrom, dateTo]);
+
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const params = new URLSearchParams({ limit: '120' });
-      if (symbolFilter !== 'ALL') params.set('symbol', symbolFilter);
-      if (engineFilter !== 'ALL') params.set('engineId', engineFilter);
-      if (dirFilter !== 'ALL') params.set('direction', dirFilter);
-      const res = await fetch(`/api/signals?${params.toString()}`);
+      const res = await fetch(`/api/signals?${buildFilterQs()}`);
       if (res.ok) {
         const d = await res.json();
         setRows(d.signals ?? []);
@@ -84,7 +101,7 @@ export function SignalHistoryView({
     } finally {
       setLoading(false);
     }
-  }, [symbolFilter, engineFilter, dirFilter]);
+  }, [buildFilterQs]);
 
   useEffect(() => {
     void load();
@@ -136,22 +153,43 @@ export function SignalHistoryView({
             Every generated signal is permanently recorded · Failed predictions cannot be edited or deleted · Forward evaluations verify subsequent OHLC MFE & MAE
           </p>
         </div>
-        <button
-          type="button"
-          onClick={handleEvaluateBatch}
-          disabled={batchEvaluating}
-          className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium bg-[#18202D] hover:bg-[#232F42] text-[#D4A843] border border-[#2C384D] rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-        >
-          {batchEvaluating ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RefreshCw className="w-3.5 h-3.5" />}
-          Verify Open Outcomes
-        </button>
+        <div className="flex items-center gap-2">
+          <a
+            href={`/api/signals/export.csv?${buildFilterQs()}`}
+            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium bg-[#18202D] hover:bg-[#232F42] text-[#CBD5E1] border border-[#2C384D] rounded transition-colors whitespace-nowrap shrink-0"
+          >
+            <Download className="w-3.5 h-3.5" />
+            <span>Export CSV</span>
+          </a>
+          <button
+            type="button"
+            onClick={handleEvaluateBatch}
+            disabled={batchEvaluating}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium bg-[#18202D] hover:bg-[#232F42] text-[#D4A843] border border-[#2C384D] rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            {batchEvaluating ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RefreshCw className="w-3.5 h-3.5" />}
+            <span>Verify Open Outcomes</span>
+          </button>
+        </div>
       </div>
 
       {/* Filters */}
-      <div className="flex flex-wrap items-center gap-3 text-xs">
-        <div className="w-48">
+      <div className="flex flex-wrap items-center gap-2.5 text-xs">
+        <div className="w-44">
           <InstrumentPicker value={symbolFilter} onChange={(s) => setSymbolFilter(s)} allowAll compact />
         </div>
+        <select
+          value={tfFilter}
+          onChange={(e) => setTfFilter(e.target.value)}
+          className="bg-[#11161F] border border-[#212A38] rounded px-2.5 py-1.5 text-[#E6ECF5]"
+        >
+          <option value="ALL">All TF</option>
+          {['1m', '5m', '15m', '30m', '1h', '4h', '1d'].map((tf) => (
+            <option key={tf} value={tf}>
+              {tf.toUpperCase()}
+            </option>
+          ))}
+        </select>
         <select
           value={engineFilter}
           onChange={(e) => setEngineFilter(e.target.value)}
@@ -165,6 +203,21 @@ export function SignalHistoryView({
           <option value="chart_views">ChartViews</option>
           <option value="trenaly">Trenaly</option>
           <option value="trade_eyes">Trade Eyes</option>
+        </select>
+        <select
+          value={outcomeFilter}
+          onChange={(e) => setOutcomeFilter(e.target.value)}
+          className="bg-[#11161F] border border-[#212A38] rounded px-2.5 py-1.5 text-[#E6ECF5]"
+        >
+          <option value="ALL">All Outcomes</option>
+          <option value="OPEN">OPEN</option>
+          <option value="TP1_HIT">TP1 HIT</option>
+          <option value="SL_HIT">SL HIT</option>
+          <option value="AMBIGUOUS">AMBIGUOUS</option>
+          <option value="NO_TRADE">NO TRADE</option>
+          <option value="REJECTED">REJECTED</option>
+          <option value="EXPIRED">EXPIRED</option>
+          <option value="INVALIDATED">INVALIDATED</option>
         </select>
         <div className="flex items-center gap-1 p-0.5 bg-[#11161F] border border-[#212A38] rounded">
           {['ALL', 'BUY', 'SELL', 'WAIT'].map((d) => (
@@ -180,6 +233,20 @@ export function SignalHistoryView({
             </button>
           ))}
         </div>
+        <input
+          type="date"
+          value={dateFrom}
+          onChange={(e) => setDateFrom(e.target.value)}
+          aria-label="Filter from date"
+          className="bg-[#11161F] border border-[#212A38] rounded px-2.5 py-1.5 text-[#CBD5E1] num"
+        />
+        <input
+          type="date"
+          value={dateTo}
+          onChange={(e) => setDateTo(e.target.value)}
+          aria-label="Filter to date"
+          className="bg-[#11161F] border border-[#212A38] rounded px-2.5 py-1.5 text-[#CBD5E1] num"
+        />
         <span className="text-[#7A889B] num ml-auto">{rows.length} immutable record(s)</span>
       </div>
 
@@ -320,6 +387,7 @@ interface DimensionRow {
   open: number;
   tpHits: number;
   slHits: number;
+  ambiguousHits?: number;
   winRateVerified: number | null;
   avgMfeR: number | null;
   avgMaeR: number | null;
@@ -333,6 +401,9 @@ interface PerfSummary {
   openSignals: number;
   tpHits: number;
   slHits: number;
+  ambiguousHits?: number;
+  expiredCount?: number;
+  rejectedCount?: number;
   winRateVerified: number | null;
   avgMfeR: number | null;
   avgMaeR: number | null;
@@ -417,7 +488,12 @@ export function PerformanceAnalyticsView() {
           ['Total Logged Signals', String(summary.totalSignals)],
           ['Actionable (BUY/SELL)', String(summary.actionableSignals)],
           ['Discipline (WAIT/NO)', String(summary.waitSignals)],
-          ['Closed Forward Audits', `${summary.evaluatedSignals} (${summary.tpHits} TP / ${summary.slHits} SL)`],
+          [
+            'Closed Forward Audits',
+            `${summary.evaluatedSignals} (${summary.tpHits} TP / ${summary.slHits} SL${
+              summary.ambiguousHits ? ` / ${summary.ambiguousHits} Amb` : ''
+            })`,
+          ],
           ['Verified Win Rate', summary.winRateVerified !== null ? `${summary.winRateVerified}%` : 'Pending audit'],
           ['Avg MFE / MAE', summary.avgMfeR !== null ? `+${summary.avgMfeR}R / -${summary.avgMaeR ?? 0}R` : 'Pending audit'],
         ].map(([label, val]) => (
@@ -452,7 +528,7 @@ export function PerformanceAnalyticsView() {
           </p>
         </div>
       ) : (
-        <>
+        <div key="perf-breakdown" className="space-y-6">
           <div className="bg-[#11161F] border border-[#212A38] rounded-lg p-5">
             <h3 className="text-sm font-semibold text-[#F1F5F9] mb-4">
               Signal Selectivity by {dimLabel[dimTab]} (Actionable vs Non-Actionable)
@@ -518,18 +594,21 @@ export function PerformanceAnalyticsView() {
               </table>
             </div>
           </div>
-        </>
+        </div>
       )}
 
       <div className="text-xs text-[#7A889B]">
-        Backtests stored in PostgreSQL: <span className="num text-[#CBD5E1]">{summary.backtestCount}</span> · Passing strict OOS production gate:{' '}
+        <span>Backtests stored in PostgreSQL: </span>
+        <span className="num text-[#CBD5E1]">{summary.backtestCount}</span>
+        <span> · Passing strict OOS production gate: </span>
         <span className="num text-[#CBD5E1]">{summary.productionReadyCount}</span>
         {typeof summary.strategyLabRunCount === 'number' && (
-          <>
-            {' '}· Academy OOS Lab runs: <span className="num text-[#CBD5E1]">{summary.strategyLabRunCount}</span>
-          </>
+          <span key="lab-run-count">
+            <span> · Academy OOS Lab runs: </span>
+            <span className="num text-[#CBD5E1]">{summary.strategyLabRunCount}</span>
+          </span>
         )}
-        . System profitability is never claimed until independently verified out-of-sample and in forward paper trading.
+        <span>. System profitability is never claimed until independently verified out-of-sample and in forward paper trading.</span>
       </div>
     </div>
   );
